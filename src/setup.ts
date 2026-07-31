@@ -59,18 +59,18 @@ async function askLlmKey(rl: readline.Interface, provider: string): Promise<{ ke
 
   let baseUrl = "";
   if (provider === "openai") {
-    baseUrl = await ask(rl, "  Base URL（回车默认 https://api.deepseek.com）：");
-    if (!baseUrl) baseUrl = "https://api.deepseek.com";
+    baseUrl = await ask(rl, "  Base URL（回车默认 https://api.siliconflow.cn/v1）：");
+    if (!baseUrl) baseUrl = "https://api.siliconflow.cn/v1";
   } else {
     baseUrl = "https://api.anthropic.com";
   }
 
-  const model = await ask(rl, `  模型名称（回车默认 ${provider === "anthropic" ? "claude-sonnet-5-20251001" : "deepseek-chat"}）：`);
+  const model = await ask(rl, `  模型名称（回车默认 ${provider === "anthropic" ? "claude-sonnet-5-20251001" : "Qwen/Qwen3.6-35B-A3B"}）：`);
 
   return {
     key,
     baseUrl,
-    model: model || (provider === "anthropic" ? "claude-sonnet-5-20251001" : "deepseek-chat"),
+    model: model || (provider === "anthropic" ? "claude-sonnet-5-20251001" : "Qwen/Qwen3.6-35B-A3B"),
   };
 }
 
