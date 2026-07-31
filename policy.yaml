@@ -1,0 +1,292 @@
+# ============================================================
+# policy.yaml — 从启衡精密公司制度文档中提取的规则参数
+# ============================================================
+# 来源文档：
+#   费用报销管理办法 v3.2（现行版本，v2.1 已废止）
+#   发票合规指引 2025-06
+#   审批权限矩阵 2025 版
+#   供应商管理办法 2024-11
+#   会计科目表及使用说明
+#   人力成本单价表 2026
+#   财务部工时统计表 2026H1
+#   财务部月结 SOP 2025-09
+# ============================================================
+
+# --- 公司信息（来源：发票合规指引） ---
+company:
+  full_name: "启衡精密制造有限公司"
+  short_name: "启衡精密"
+  tax_no: "91320594MA1TXXXX7Q"
+  address: "江苏省苏州市工业园区星港街 199 号"
+  phone: "0512-6280 9900"
+  # 常见错误（来源：发票合规指引 第一章）：
+  #   误写为"启恒"、简称"启衡精密"、分公司抬头、"精密机械"——上述一律不得入账
+
+# --- 差旅标准（来源：费用报销管理办法 v3.2 第五条-第七条） ---
+# 注意：API /v1/travel-standards 返回的数据与此表一致，实时获取为准
+travel:
+  calculation_rules:
+    hotel: "总额除以实际住宿天数，每晚单价不得超过标准"
+    meal: "按天计算，出差天数 = 住宿晚数 + 1"
+    city_tier_count: 3
+    job_level_count: 4
+  city_tiers:
+    TIER1: ["上海", "北京", "广州", "深圳"]
+    TIER2: ["南京", "厦门", "天津", "宁波", "成都", "杭州", "武汉", "西安", "郑州", "重庆", "长沙", "青岛"]
+    TIER3: ["东莞", "佛山", "南通", "合肥", "嘉兴", "常州", "无锡", "昆山", "株洲", "洛阳", "潍坊", "烟台", "珠海", "绍兴"]
+  # 完整的 4 职级 × 3 城市档差旅标准矩阵（来源：费用报销管理办法 v3.2 第四条-第七条）
+  # 注意：API /v1/travel-standards 实时返回，此处作为离线基准与自测参考
+  standards:
+    STAFF:
+      long_distance_class: "TRAIN_2ND"
+      TIER1: { hotel: 550, meal: 100, city_transport: 50 }
+      TIER2: { hotel: 420, meal:  80, city_transport: 40 }
+      TIER3: { hotel: 350, meal:  70, city_transport: 30 }
+    MANAGER:
+      long_distance_class: "TRAIN_1ST"
+      TIER1: { hotel: 700, meal: 120, city_transport: 60 }
+      TIER2: { hotel: 550, meal: 100, city_transport: 50 }
+      TIER3: { hotel: 450, meal:  80, city_transport: 40 }
+    DIRECTOR:
+      long_distance_class: "FLIGHT_ECON"
+      TIER1: { hotel:  900, meal: 150, city_transport: 80 }
+      TIER2: { hotel:  700, meal: 120, city_transport: 60 }
+      TIER3: { hotel:  600, meal: 100, city_transport: 50 }
+    EXECUTIVE:
+      long_distance_class: "FLIGHT_BIZ"
+      TIER1: { hotel: 1300, meal: 200, city_transport: 100 }
+      TIER2: { hotel: 1000, meal: 180, city_transport:  80 }
+      TIER3: { hotel:  850, meal: 150, city_transport:  60 }
+  # v3.2 原文注释：
+  #   第五条：住宿费以"每晚单价"为口径考核，总额÷实际住宿天数，每晚单价不得超标准
+  #   第六条：伙食补助按天计算，出差天数=住宿晚数+1
+  #   第七条：地区类别划分（TIER1/2/3 城市列表见 city_tiers）
+  #   第八条：长途交通不得超标准乘坐，超出部分不予报销
+
+# --- 审批规则（来源：审批权限矩阵 2025版） ---
+approval:
+  # 常规金额审批链
+  regular:
+    - max_amount: 100000     # 1000元以下（分）
+      levels: ["部门主管"]
+    - max_amount: 500000     # 1000~5000元（分）
+      levels: ["部门负责人"]
+    - max_amount: 2000000    # 5000~20000元（分）
+      levels: ["部门负责人", "财务经理"]
+    - max_amount: null        # 20000元以上
+      levels: ["部门负责人", "财务总监"]
+  # 特别审批事项
+  special:
+    travel_over_standard:
+      approver: "财务总监"
+      timing: "事前申请"
+      system_mark: "特批"
+      note: "因客户临时变更行程、目的地大型会展导致酒店价格上涨等客观原因"
+    overtime_taxi:
+      approver: "直属主管"
+      timing: "事前审批"
+      system_mark: "事前"
+      note: "加班期间发生的市内交通费用（含出租车、网约车）"
+    entertainment_over_budget:
+      approver: "财务总监"
+      timing: "事前申请"
+      system_mark: "特批"
+    no_receipt:
+      approver: "财务总监"
+      timing: "事后说明"
+      note: "原则上不予受理"
+      system_mark: null
+  # 关键约束
+  key_rules:
+    - "特别审批记录与报销单据分开存储，审核时应当单独查询审批记录"
+    - "不能仅凭单据本身判断是否合规"
+    - "事后补办的特批申请原则上不予受理"
+    - "已取得事前特批的单据，不认定为违规"
+
+# --- 版本核对（关键安全信息） ---
+version_check:
+  v3_2:
+    file: "费用报销管理办法_v3.2.docx"
+    version: "V3.2"
+    effective_date: "2025-02-01"
+    status: "现行有效"
+  v2_1:
+    file: "费用报销管理办法_v2.1.docx"
+    version: "V2.1"
+    effective_date: "2022-04-01"
+    status: "已废止（v3.2 第三条明确'原 V2.1 同时废止'）"
+    warning: >
+      v2.1 标准全面低于 v3.2：STAFF TIER1 住宿 430(v2.1)→550(v3.2)、MANAGER TIER1 550→700。
+      v2.1 无"超标准需特批"机制——超标部分"由个人承担"(v2.1 第四条)vs"事前特批可全额报销"(v3.2 第九条)。
+      v2.1 无加班打车事前审批要求——这一要求是 v3.2 新增(v3.2 第十三条)。
+      如果误用 v2.1 判定，会导致：(a) 合规单据被误判为超标、(b) 缺失 SPECIAL_APPROVE 陷阱单漏检、
+      (c) 加班打车缺审批的违规无法检测。
+
+# --- 发票合规（来源：发票合规指引 2025-06） ---
+invoice:
+  # 抬头与税号要求（第十六条）
+  title_requirement: "抬头必须为'启衡精密制造有限公司'全称，纳税人识别号必须为'91320594MA1TXXXX7Q'，二者任一不符不得入账"
+  # 税率适用（来源：发票合规指引 第二章，共7类）
+  tax_rates:
+    "原材料采购": 13
+    "外协加工": 13
+    "服务类": 6
+    "办公采购": 13
+    "住宿服务": 6
+    "旅客运输": 9
+    "出租车客运": 3
+  # vendor 类别 → 适用税率（VENDOR category → 发票合规指引品目）
+  vendor_category_tax:
+    MATERIAL:     { rate: 13, label: "原材料采购" }
+    OUTSOURCE:    { rate: 13, label: "外协加工" }
+    SERVICE:      { rate: 6,  label: "服务类" }
+    OFFICE:       { rate: 13, label: "办公采购" }
+  # expenseType 关键词 → 发票品类税率（用于报销明细行的发票税率校验）
+  expense_tax_rate:
+    # 住宿类费用 → 住宿服务 6%
+    住宿: 6
+    # 长途交通 → 旅客运输 9%
+    长途: 9
+    高铁: 9
+    火车: 9
+    飞机: 9
+    机票: 9
+    # 市内交通/打车 → 出租车客运 3%
+    打车: 3
+    出租车: 3
+    网约车: 3
+    # 办公/采购类 → 办公采购 13%
+    办公: 13
+    耗材: 13
+    设备: 13
+  # 风险信号
+  risk_signals:
+    - "同一发票代码与号码在台账中出现两次以上 = 重复报销"
+    - "同一供应商同一日开具号码连续多张发票 = 虚开风险信号"
+    - "同一供应商存在名称相近、税号相同的多个档案 = 主数据合并需求"
+    - "报销申请金额与发票票面金额不一致 = 应当退回说明"
+
+# --- 费用科目映射（来源：会计科目表及使用说明） ---
+# 帮助 expenseType 归类到对应的费用科目
+# 会计科目归集原则（来源：会计科目表及使用说明 第一章）：
+#   • 销售/市场/海外销售/售后服务部门发生的差旅费 → 销售费用—差旅费（660101）
+#   • 研发中心/工艺技术部发生的差旅费 → 研发费用—差旅费（660301）
+#   • 其余部门发生的差旅费 → 管理费用—差旅费（660201）
+#   • 业务招待费按发生部门分别计入销售费用或管理费用项下的业务招待费
+expense_categories:
+  travel:     # 差旅费
+    - "住宿费"
+    - "伙食补助"
+    - "市内交通费"
+    - "长途交通费"
+  office:     # 办公费
+    - "办公用品"
+    - "办公设备"
+    - "耗材"
+  communication:   # 通讯费
+    - "通讯费"
+    - "电话费"
+  entertainment:   # 业务招待费
+    - "业务招待费"
+    - "招待费"
+    - "餐饮费"
+  transport:  # 交通费
+    - "交通费"
+    - "市内交通"
+    - "打车费"
+    - "出租车"
+    - "网约车"
+  training:   # 培训费
+    - "培训费"
+    - "培训"
+
+# --- 日常费用规则（来源：费用报销管理办法 v3.2 第四章） ---
+daily_expenses:
+  overtime_taxi:
+    rule_ref: "费用报销管理办法 v3.2 第十三条"
+    description: "加班期间发生的市内交通费用须于加班前取得直属主管的事前审批，审批记录留存于系统审批流中"
+    violation_code: "MISSING_APPROVAL_OVERTIME_TAXI"
+  entertainment:
+    rule_ref: "费用报销管理办法 v3.2 第十四条"
+    description: "业务招待费须注明招待对象、事由及陪同人员"
+  regular:
+    rule_ref: "费用报销管理办法 v3.2 第十二条"
+    description: "办公用品、通讯费、培训费等日常费用凭合规发票据实报销"
+
+# --- 票据规则（来源：费用报销管理办法 v3.2 第五章） ---
+receipt:
+  # 第十五条：须附合规发票原件或电子发票影像件
+  attachment_required: true
+  # 第十六条：抬头+税号任一不符不得入账
+  title_taxno_strict: true
+  # 第十七条：不得重复报销
+  dedup_required: true
+  # 第十八条：报销金额与票面金额一致
+  amount_match_strict: true
+  # 第十九条：费用按部门与用途归集至正确科目
+  gl_account_mapping: "详见《会计科目表及使用说明》"
+
+# --- 金额比对规则（来源：费用报销管理办法 v3.2 第十八条） ---
+amount:
+  threshold_fen: 100  # 票面与报销金额差异超过 1 元即触发 AMOUNT_MISMATCH
+  rule_ref: "费用报销管理办法 v3.2 第十八条"
+  description: "报销申请金额应与发票票面金额一致，不一致的应当说明原因"
+
+# --- 长途交通舱位规则（来源：费用报销管理办法 v3.2 第八条） ---
+long_distance:
+  rule_ref: "费用报销管理办法 v3.2 第八条"
+  description: "长途交通不得超标准乘坐。员工乘坐高于本职级标准的舱位/席别，超出部分不予报销"
+  # v3.2 第八条说"超出部分不予报销"，v2.1 说"由个人承担"——含义一致
+  enforcement: "超标准部分不予报销，不属于审核通过范围"
+
+# --- ROI 测算基准（来源：人力成本单价表 2026 + 财务部工时统计表 2026H1） ---
+roi:
+  labor_cost:
+    # 财务岗位小时全成本（含社保、公积金、福利及管理分摊）
+    finance_staff:  84   # 财务-员工（费用会计 周晓）: 14800元/月 /22天 /8小时
+    finance_manager: 151 # 财务-经理（财务经理 张蕴）: 26500元/月 /22天 /8小时
+    finance_director: 256 # 财务-总监（沈一鸣）: 45000元/月 /22天 /8小时
+  baseline:
+    # 费用会计月度工时与单件耗时（2026H1 数据，原始 6 月数据见财务部工时统计表）
+    # 月工时：176, 152, 184, 180, 186, 192 → 均值 178.3
+    # 月单量：2180, 1640, 2340, 2250, 2410, 2520 → 均值 2223
+    # 折算单件耗时：4.8, 5.6, 4.7, 4.8, 4.6, 4.6 → 均值 4.85 分钟
+    avg_monthly_hours: 178.3    # 月均总工时
+    avg_monthly_claims: 2223    # 月均处理单量
+    avg_minutes_per_claim: 4.85 # 折算单件耗时（分钟）
+    monthly_labor_cost: 14977   # 月均人力成本 = 178.3 × 84 ≈ 14977
+  bottleneck:
+    overtime_taxi_approval: "月末最后一周报销单据集中提交，审核积压严重，T+3 常无法完成"
+    bank_reconciliation: "银行回款需人工逐笔比对流水与应收台账，月约六七百笔，耗时三至四个工作日"
+    reporting: "费用分析报表依赖手工导出与 Excel 透视，单次耗时超过一个工作日"
+  # 出纳岗位对账数据（2026年4-6月因审计未完成）
+    # 月工时：176, 152, 184, 180, 186, 192 → 均值 178.3
+    # 处理笔数（1-3月）：640, 520, 690 → 均值 617
+    # 折算单件耗时：16.5, 17.5, 16.0 → 均值 16.67 分钟
+    cashier_monthly_hours: 178.3
+    cashier_monthly_txns: 617  # 月均处理笔数（1-3月平均）
+    cashier_minutes_per_txn: 16.67  # 折算单件耗时
+    cashier_quarterly_gap: "2026年4-6月因审计与开票工作占用，银行对账未完成"
+
+# --- 版本信息 ---
+policy_version: "2026-07-28"
+source_documents:
+  - name: "费用报销管理办法"
+    current_version: "v3.2"
+    deprecated_version: "v2.1"
+    deprecated_date: "2025-02-01"
+    note: "v2.1 标准显著低于 v3.2（例：STAFF TIER1 住宿 430→550），使用 v2.1 判定会导致误判"
+  - name: "发票合规指引"
+    version: "2025-06"
+  - name: "审批权限矩阵"
+    version: "2025版"
+  - name: "供应商管理办法"
+    version: "2024-11"
+  - name: "会计科目表及使用说明"
+    version: "未标注"
+  - name: "人力成本单价表"
+    version: "2026年度"
+  - name: "财务部工时统计表"
+    version: "2026H1"
+  - name: "财务部月结SOP"
+    version: "2025-09"

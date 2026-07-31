@@ -1,0 +1,43 @@
+# === 系统文件 ===
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# === IDE ===
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# === 环境变量 & 敏感信息 ===
+.env
+.env.local
+*.secret
+
+# === 大数据文件（保留目录结构，不入 Git） ===
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+data/outputs/*
+!data/outputs/.gitkeep
+*.csv
+*.xlsx
+*.xls
+*.docx
+!*.csv.example
+
+# === 备份文件 ===
+arch/
+*.tar.gz
+
+# === Python ===
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# === Node.js ===
+node_modules/
