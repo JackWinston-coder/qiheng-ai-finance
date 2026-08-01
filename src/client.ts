@@ -18,6 +18,76 @@ function getClient(): QihengClient {
   return client;
 }
 
+// ── 429 外层兜底重试 ───────────────────────────────────────
+// SDK 内部已有 5 次退避（200ms→3.2s），但 5 个 worker 并发退避后
+// 又同时撞回 10 QPS 限流，SDK 重试用完仍会抛错。
+// 此处再加一层更长间隔的兜底（2s→4s→8s），给 ERP 喘息窗口。
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function withRetry<T>(fn: () => Promise<T>, retries = 3): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      return await fn();
+    } catch (err: any) {
+      lastErr = err;
+      // 仅对 429 限流重试；其他错误（权限/参数/未找到）直接抛
+      if (err?.status !== 429 || attempt === retries) throw err;
+      const delay = Math.min(2000 * Math.pow(2, attempt), 16000);
+      console.warn(`[ERP] 429 限流，外层第 ${attempt + 1}/${retries} 次重试，等待 ${delay}ms...`);
+      await sleep(delay);
+    }
+  }
+  throw lastErr;
+}
+
+// ── Token-bucket 限流器（进程级共享）────────────────────────
+// ERP 平台限 10 QPS。并发 worker 共享一个 bucket，保证出口请求速率 ≤10/s，
+// 从源头避免 429，不需要降低 M2 并发度。
+// 实现思路：每 100ms 补充 1 个 token（即 10 token/s），请求前 acquire 一个 token，
+// 不够则 sleep 到下一个补充点。
+
+class TokenBucket {
+  private tokens: number;
+  private lastRefill: number;
+  constructor(
+    private readonly capacity: number,
+    private readonly refillPerSec: number,
+  ) {
+    this.tokens = capacity;
+    this.lastRefill = Date.now();
+  }
+
+  private refill(): void {
+    const now = Date.now();
+    const elapsed = (now - this.lastRefill) / 1000;
+    this.tokens = Math.min(this.capacity, this.tokens + elapsed * this.refillPerSec);
+    this.lastRefill = now;
+  }
+
+  async acquire(): Promise<void> {
+    this.refill();
+    if (this.tokens >= 1) {
+      this.tokens -= 1;
+      return;
+    }
+    // 等到攒够 1 个 token
+    const waitMs = Math.ceil((1 - this.tokens) / this.refillPerSec * 1000);
+    await sleep(waitMs);
+    this.refill();
+    this.tokens -= 1;
+  }
+}
+
+// 进程级单例：capacity=10（允许短时突发），refill=10/s（稳态 10 QPS）
+const erpRateLimiter = new TokenBucket(10, 10);
+
+async function withRateLimit<T>(fn: () => Promise<T>): Promise<T> {
+  await erpRateLimiter.acquire();
+  return fn();
+}
+
 // ── M2 相关 ────────────────────────────────────────────────
 
 export async function getPendingClaims() {
@@ -39,17 +109,17 @@ export async function* iteratePendingClaims(): AsyncIterable<any> {
 }
 
 export async function getClaimDetail(claimId: string) {
-  return getClient().expenseClaims.get(claimId);
+  return withRetry(() => withRateLimit(() => getClient().expenseClaims.get(claimId)));
 }
 
 export async function getApprovals(claimId: string) {
-  const result = await getClient().approvals.forClaim(claimId);
+  const result = await withRetry(() => withRateLimit(() => getClient().approvals.forClaim(claimId)));
   return result.data ?? [];
 }
 
 export async function getAttachmentContent(attachmentId: string): Promise<Buffer | null> {
   try {
-    return Buffer.from(await getClient().attachments.content(attachmentId));
+    return Buffer.from(await withRetry(() => withRateLimit(() => getClient().attachments.content(attachmentId))));
   } catch {
     return null;
   }
@@ -57,7 +127,7 @@ export async function getAttachmentContent(attachmentId: string): Promise<Buffer
 
 export async function getAttachmentInfo(attachmentId: string): Promise<Record<string, any> | null> {
   try {
-    return await getClient().attachments.get(attachmentId);
+    return await withRetry(() => withRateLimit(() => getClient().attachments.get(attachmentId)));
   } catch {
     return null;
   }
@@ -69,7 +139,11 @@ export async function submitReview(
   reasons: string[],
   confidence = 0.5,
 ) {
-  return getClient().expenseClaims.review(claimId, { result: result as any, reasons, confidence });
+  return withRetry(() =>
+    withRateLimit(() =>
+      getClient().expenseClaims.review(claimId, { result: result as any, reasons, confidence }),
+    ),
+  );
 }
 
 export async function getTravelStandards() {

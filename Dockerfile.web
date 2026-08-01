@@ -1,0 +1,46 @@
+# Dockerfile.web
+FROM node:20-alpine AS builder
+WORKDIR /app
+
+# 国内镜像源加速（Alpine apk + npm）
+RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories \
+    && npm config set registry https://registry.npmmirror.com
+
+# 装根依赖
+COPY package*.json ./
+RUN npm ci
+
+# 装 web 依赖
+COPY web/package*.json ./web/
+RUN cd web && npm ci
+
+# 拷贝源码
+COPY . .
+
+# build Next.js
+RUN cd web && npm run build
+
+FROM node:20-alpine
+WORKDIR /app
+
+# 拷贝依赖
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/web/node_modules ./web/node_modules
+
+# 拷贝 build 产物
+COPY --from=builder /app/web/.next ./web/.next
+COPY --from=builder /app/web/package*.json ./web/
+
+# 拷贝源码（web 运行时需要读 .env + import 类型 + 调 ERP SDK）
+COPY --from=builder /app/src ./src
+COPY --from=builder /app/libs ./libs
+COPY --from=builder /app/web/lib ./web/lib
+COPY --from=builder /app/web/components ./web/components
+COPY --from=builder /app/web/middleware.ts ./web/middleware.ts
+COPY --from=builder /app/web/next.config.mjs ./web/next.config.mjs
+COPY --from=builder /app/web/tsconfig.json ./web/tsconfig.json
+COPY --from=builder /app/package*.json ./
+
+WORKDIR /app/web
+EXPOSE 3000
+CMD ["npm", "start"]

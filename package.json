@@ -5,20 +5,18 @@
   "description": "启衡精密 · AI 财务提效 POC",
   "type": "module",
   "scripts": {
-    "demo": "tsx src/cli.ts run",
-    "eval": "tsx src/cli.ts eval",
-    "status": "tsx src/cli.ts status",
     "test": "vitest run",
     "test:watch": "vitest"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.40.0",
-    "commander": "^13.1.0",
+    "bcrypt": "^5.1.1",
     "dotenv": "^16.4.7",
     "js-yaml": "^4.1.0",
     "openai": "^7.0.0"
   },
   "devDependencies": {
+    "@types/bcrypt": "^5.0.2",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.10.2",
     "tsx": "^4.19.2",

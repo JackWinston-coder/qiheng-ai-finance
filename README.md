@@ -1,73 +1,120 @@
 # 第二阶段：大作业 POC — 启衡精密 · AI 财务提效
 
 > **赛道**：挑战赛道
-> **周期**：6 天（YYYY-MM-DD → YYYY-MM-DD）
-> **状态**：🚀 环境已就绪
+> **版本**：v2.0（Web 应用）
+> **状态**：✅ 已完成验收
+
+为启衡精密（480 人精密制造企业）完成 AI 财务提效概念验证：让 AI 接手财务部积压的 **300 单报销审核**，验证 AI 能否真正接手重复性审核工作。
+
+> 🎬 **Demo 演示视频**：[系统操作演示录像](https://ncndvpxd9k1o.feishu.cn/wiki/Mj2Gwh8wii8cYnkUhtJcHVh5n9f?from=from_copylink)（飞书云文档）
 
 ---
 
-## 项目概述
+## 📚 完整文档链接
 
-为启衡精密（480 人精密制造企业）完成 AI 财务提效概念验证。核心任务：让 AI 接手财务部积压的 **300 单报销审核**，提高审核效率和问题识别能力。
+| # | 文档 | 说明 |
+|---|------|------|
+| 1 | [需求与范围说明](docs/01-requirements.md) | 业务背景、目标用户、现有流程、核心痛点、需求清单、项目范围和目标、验收标准 |
+| 2 | [技术方案设计](docs/02-solution-design.md) | 架构概览、技术选型、模块划分、数据流、系统接入、鉴权设计、SSE 推送、关键决策、Skill 使用、人工介入点、主要风险 |
+| 3 | [开发日志](docs/03-dev-log.md) | 6 天进度记录、每日目标与完成情况、遇到的问题、明日计划 |
+| 4 | [系统接入说明](docs/04-deployment.md) | 环境要求、快速启动、配置说明、运维说明 |
+| 5 | [测试集与验收报告](docs/05-test-report.md) | 20 条测试用例、10 项验收指标、测试结果、缺陷记录、最终结论 |
+| 6 | [项目复盘](docs/06-retrospective.md) | 项目回顾、做得好的、可以改进的、学到的、行动计划 |
+| — | [干系人访谈计划](docs/interview-plan.md) | D1 7 位干系人访谈问题清单、交叉验证矩阵 |
+| — | [项目述标 PPT](deploy/ppt/index.html) | 14 页幻灯片：业务痛点 → 用户流程 → 系统架构 → 审核引擎 → 违规规则 → 数据流 → 关键决策 → 风险与人工介入 → 实测结果 → Demo → 限制与下一步 |
 
-## 目录结构
+---
+
+## 🏗️ 交付形态
+
+v2.0 从 CLI 工具升级为 **Web 应用**（Next.js 14 + PostgreSQL + PgBoss + Docker Compose），4 进程分离：
+
+```
+┌─────────────┐   浏览器 + SSE    ┌─────────────┐
+│  qiheng ERP │ ←─────────────────│  web        │  Next.js 14 · 端口 3000
+│  :8080/8081 │   7 scope API     │  (SSR+API)  │  单密码登录 + 7 项侧边栏
+└─────────────┘                   └──────┬──────┘
+       ▲                                 │ PgBoss 入队
+       │                                 ▼
+       │                          ┌─────────────┐
+       └── POST /review ─────────│  worker     │  独立 Node 进程 · 端口 3001
+                                  │  (runPipeline)│  判定逻辑 src/ 零改动复用
+                                  └──────┬──────┘
+                                         │ 消费
+                                         ▼
+                                  ┌─────────────┐
+                                  │  postgres   │  PG 16 · 8 张业务表
+                                  │  + PgBoss   │  + 任务队列
+                                  └─────────────┘
+```
+
+**判定逻辑零改动**：`src/` 下的 `rules.ts` / `ocr.ts` / `m2_engine.ts` / `m3_scanner.ts` / `m4_matcher.ts` 原位保留，v1.x 已稳定的判定逻辑直接被 worker 进程 import 使用。
+
+---
+
+## 📁 目录结构
 
 ```
 qiheng-ai-finance/
-├── README.md                             # ← 当前文件
-├── docs/                                 # 交付文档
-│   ├── 01-requirements.md                #   交付物：需求与范围
-│   ├── 02-solution-design.md             #   交付物：技术方案
-│   ├── 03-dev-log.md                     #   交付物：开发日志
-│   ├── 04-deployment.md                  #   交付物：部署说明
-│   ├── 05-test-report.md                 #   交付物：测试报告
-│   └── 06-retrospective.md               #   交付物：项目复盘
-├── libs/                                 # 官方 SDK（TypeScript + Python）
-│   └── typescript/src/index.ts           #   启衡 API 客户端
-├── src/                                  # 项目源代码
-├── tests/                                # 测试代码
-│   ├── validate-submission.mjs           #   提交校验器
-│   └── fixtures/                         #   评测标注（30 单标准答案）
-├── data/                                 # 数据（不入 Git）
-│   ├── raw/                              #   原始数据（银行流水等）
-│   ├── processed/                        #   清洗后数据
-│   └── outputs/                          #   AI 审核输出
-├── deploy/                               # 部署配置 & 环境自检
-│   ├── qiheng-package/                   #   原版课程包工具
-│   └── 检查环境.mjs                       #   环境自检脚本
-├── .env.example                          # 环境变量模板
-└── package.json                          # Node.js 依赖
+├── README.md                          # ← 当前文件
+├── docs/                              # 交付文档（7 份）
+│   ├── 01-requirements.md             #   需求与范围
+│   ├── 02-solution-design.md          #   技术方案设计
+│   ├── 03-dev-log.md                  #   开发日志
+│   ├── 04-deployment.md               #   部署说明
+│   ├── 05-test-report.md              #   测试报告
+│   ├── 06-retrospective.md            #   项目复盘
+│   └── interview-plan.md              #   干系人访谈计划
+├── src/                               # 判定逻辑核心（零改动复用）
+│   ├── rules.ts                       #   10 类违规规则（纯函数）
+│   ├── ocr.ts                         #   票面 OCR + 三级置信度
+│   ├── m2_engine.ts                   #   M2 审核引擎
+│   ├── m3_scanner.ts                  #   M3 发票稽核
+│   ├── m4_matcher.ts                  #   M4 银行对账
+│   ├── pipeline.ts                    #   M3→M2→M4 编排（+onProgress）
+│   ├── llm/                           #   LlmProvider 接口 + Anthropic/OpenAI 实现
+│   ├── skills/                        #   独立 Skill（发票抬头/税号校验）
+│   └── __tests__/                     #   单元测试（34 用例）
+├── web/                               # Next.js 14 Web 应用
+│   ├── app/                           #   App Router（7 页面 + 14 API Routes）
+│   ├── components/                    #   shadcn/ui + 业务组件
+│   ├── lib/                           #   auth / db / erp / pgboss / env
+│   └── middleware.ts                  #   三层拦截（未登录/需改密/无 Key）
+├── worker/                            # 独立 worker 进程
+│   └── src/                           #   PgBoss 消费者 + runPipeline + 写结果表
+├── db/                                # PostgreSQL schema + seed
+│   ├── schema.sql                     #   8 张业务表 DDL
+│   └── seed.sql                       #   2 个固定账号（周晓/沈一鸣，强制改密）
+├── deploy/                           # 部署配置 & 工具
+│   ├── ppt/index.html                 #   14 页述标 PPT
+│   └── qiheng-package/               #   原版课程包工具
+├── libs/                             # 官方 SDK（TypeScript + Python）
+├── tests/                            # 测试数据
+│   └── fixtures/public-sample-labels.json  # 30 单公开样例标注
+├── data/                             # 运行时数据（不入 Git）
+│   ├── raw/                          #   原始数据
+│   ├── processed/                    #   清洗后数据
+│   ├── outputs/                      #   submission.json
+│   └── uploads/                      #   Web 应用上传的银行流水 CSV
+├── docker-compose.yml                # 4 服务编排（qiheng/postgres/web/worker）
+├── Dockerfile.web                    # web 镜像
+├── Dockerfile.worker                 # worker 镜像
+├── .env.example                      # 环境变量模板
+└── policy.yaml                       # 制度规则配置（公司信息/税号/税率）
 ```
 
-## 环境入口
+---
 
-| 入口 | 地址 | 账号 |
-|------|------|------|
-| ERP 门户 | http://localhost:8080 | `consultant` / `qiheng@2026` |
-| 开放平台 | http://localhost:8081/v1 | 需 `X-Api-Key` |
-| 接口文档 | http://localhost:8081/docs | Swagger UI |
-
-> Docker 容器名 `qiheng`，启停：`docker start qiheng` / `docker stop qiheng`
-
-## 6 天路线图
-
-```
-Day 1          Day 2          Day 3          Day 4          Day 5          Day 6
-环境搭建  →   需求发现  →   方案设计  →   核心开发  →   集成测试  →   验收交付
-部署 ERP      干系人访谈     中期检查      功能实现      系统联调      复盘总结
-了解系统      分析痛点       定范围        写代码        测试验证      整理文档
-```
-
-## 快速开始
+## 🚀 快速开始
 
 ### 前置条件
 
 | 依赖 | 版本 | 说明 |
 |------|------|------|
-| Node.js | ≥ 18 | 运行 TypeScript 源码 |
-| Docker | ≥ 24 | 运行启衡 ERP 容器 |
-| ERP 容器 | `qiheng` | 门户 `localhost:8080` + 开放平台 `localhost:8081` |
-| LLM API Key | — | Anthropic Claude 或 OpenAI 兼容接口（用于票据 OCR） |
+| Docker | ≥ 24 | 运行 4 个服务容器 |
+| Docker Compose | ≥ v2 | 服务编排 |
+| ERP 镜像 | `qiheng-env:1.0-amd64` | 启衡 ERP Docker 镜像（本地已加载） |
+| LLM API Key | — | Anthropic Claude 或 OpenAI 兼容（用于票面 OCR） |
 
 ### 1. 拉取代码
 
@@ -76,162 +123,134 @@ git clone https://github.com/JackWinston-coder/qiheng-ai-finance.git
 cd qiheng-ai-finance
 ```
 
-### 2. 启动 ERP
+### 2. 配置环境变量
 
 ```bash
-docker start qiheng
-# 验证：浏览器访问 http://localhost:8080（账号 consultant / qiheng@2026）
-# 接口文档：http://localhost:8081/docs
+cp .env.example .env
+# 编辑 .env 填入：
+#   LLM_PROVIDER / LLM_API_KEY / LLM_BASE_URL / LLM_MODEL
+#   QIHENG_API_KEY（在 ERP 门户「开发者中心」创建，勾选 7 个权限）
 ```
 
-### 3. 安装依赖
+ERP API Key 需勾选的 7 个权限：`expense:read` `expense:review` `approval:read` `attachment:read` `invoice:read` `master-data:read` `receivable:read`
+
+### 3. 一键启动
 
 ```bash
-npm install
+docker compose up -d
 ```
 
-### 4. 首次配置（4 步向导）
+启动 4 个服务：
 
-无需手动编辑 `.env`，直接运行任一命令会自动弹出向导：
-
-```bash
-npx tsx src/cli.ts run
-```
-
-向导 4 步：
-
-| 步骤 | 内容 | 示例 |
+| 服务 | 端口 | 说明 |
 |------|------|------|
-| ① 选模型 | Anthropic Claude（推荐）或 OpenAI 兼容 | `1` |
-| ② LLM Key | 填入 API Key + Base URL + 模型名 | `sk-ant-api03-xxx` |
-| ③ ERP Key | 在 ERP 门户「开发者中心」创建，勾选 7 个权限 | `qh_live_xxx` |
-| ④ 团队信息 | 队名 + 成员（可选） | `ocean` |
+| `qiheng` | 8080 / 8081 | ERP 门户 + 开放平台 |
+| `postgres` | 5432 | PostgreSQL 16（首次启动自动执行 schema.sql + seed.sql） |
+| `worker` | 3001 | PgBoss 消费者 + runPipeline |
+| `web` | 3000 | Next.js 应用（浏览器访问入口） |
 
-> ERP API Key 需勾选的 7 个权限：`expense:read` `expense:review` `approval:read` `attachment:read` `invoice:read` `master-data:read` `receivable:read`
+### 4. 浏览器访问
 
-配置完成后自动写入 `.env`，后续运行不再提示。
-
-### 5. 运行命令
-
-三个命令覆盖日常操作：
-
-```bash
-# ① 全量执行：M2 审核 + M3 发票扫描 + M4 银行对账 → submission.json
-npx tsx src/cli.ts run
-
-# ② 自建评测：对 30 单公开样例评测准确率
-npx tsx src/cli.ts eval
-
-# ③ 查看输出统计：读 submission.json 并展示摘要
-npx tsx src/cli.ts status
+```
+http://localhost:3000
 ```
 
-#### `run` — 全量执行
+**首次登录流程**：
 
-拉取 ERP 中 300 单 PENDING 报销单，执行 M2+M3+M4，审核意见回写 ERP，输出 `data/outputs/submission.json`。
+1. 用初始账号登录（自动重定向到 `/login`）
+2. 因 `must_change_password=TRUE` 强制改密（重定向到 `/change-password`）
+3. 改密后跳 `/settings` 配置 LLM/ERP API Key
+4. 进入 `/`（报销单列表），开始使用
 
-```bash
-npx tsx src/cli.ts run [options]
+| 账号 | 初始密码（首次登录强制改） | 角色 |
+|------|---------------------------|------|
+| `zhouxiao` | `qiheng@2026` | 周晓（费用会计，唯一真实使用者） |
+| `shenYiming` | `shen@2026` | 沈一鸣（财务总监，决策者） |
 
-选项：
-  -o, --output <path>    输出文件路径（默认 data/outputs/submission.json）
-  --skip-m4              跳过 M4 银行对账
-  --force                强制重跑所有报销单（忽略已处理清单，重新消耗 LLM 调用）
-  --env-file <path>      .env 文件路径（默认 .env）
+---
+
+## 🧭 侧边栏功能
+
+| 路由 | 名称 | 主要功能 |
+|------|------|----------|
+| `/` | 报销单 | 报销单列表（框内滚动）+ 筛选/搜索 + 最近任务 |
+| `/bulk-review` | 全量审核 | 触发全量审核（skipM4 / force 选项）+ 审核历史 |
+| `/jobs` | 任务 | 任务列表 |
+| `/jobs/[id]` | 任务详情 | SSE 实时进度 + M2/M3/M4 结果 + 错误展示 |
+| `/invoices` | 发票稽核 | M3 结果（重复组 + 票面问题） |
+| `/bank` | 银行对账 | M4 结果 + 流水文件管理（上传/切换/删除） |
+| `/eval` | 评测 | 自建评测运行 + 历史 |
+| `/settings` | 配置 | LLM/ERP Key 管理 + 改密入口 |
+
+---
+
+## 🎯 核心业务流程
+
 ```
-
-运行时会询问银行流水 CSV 路径：
-- **回车**：使用默认目录 `data/raw/`（若目录下有 CSV 自动扫描，无 CSV 则跳过 M4）
-- **输入路径**：可指定任意目录或单个 CSV 文件（如 `D:/bank/流水.csv`）
-
-##### 已处理清单与重跑
-
-为避免重复处理消耗 LLM 费用（ERP 的 `review` 接口不改变单据状态，重跑会重复拉到同样 300 单），`run` 默认启用已处理清单机制：
-
-- **首次运行**：处理全部 300 单，将已成功回写 ERP 的 claimId 记录到 `data/processed-claims.json`
-- **后续运行**：自动跳过已处理的单据（日志会打印 `Skipped (已处理): N`），只处理新增的 PENDING 单
-- **强制重跑**：加 `--force` 忽略清单，重新处理全部 300 单（清单会被覆盖更新）
-
-```bash
-# 场景 1：首次跑，处理全部
-npx tsx src/cli.ts run
-
-# 场景 2：改了规则后想重新生成 submission.json
-npx tsx src/cli.ts run --force
-
-# 场景 3：只跑增量（新进来的单子）
-npx tsx src/cli.ts run
-```
-
-注意：
-- `data/processed-claims.json` 是每台机器独立的运行时状态文件，已加入 `.gitignore`，不入库
-- 每 10 单落盘一次 checkpoint，崩溃也不会丢全部进度
-- `eval` 命令不受已处理清单影响，可反复评测
-
-#### `eval` — 自建评测
-
-对 30 单公开样例（`tests/fixtures/public-sample-labels.json`）评测判定准确率和违规一致率。
-
-```bash
-npx tsx src/cli.ts eval [options]
-
-选项：
-  -l, --labels <path>    标签文件路径（默认 tests/fixtures/public-sample-labels.json）
-  --env-file <path>      .env 文件路径（默认 .env）
-```
-
-输出示例：
-```
-评测完成：30 单
-  判定准确率 (result): 93.3%
-  违规完全一致率 (violations): 80.0%
-```
-
-#### `status` — 查看统计
-
-读取 `submission.json` 展示 M2/M3/M4 摘要 + 格式校验。
-
-```bash
-npx tsx src/cli.ts status [options]
-
-选项：
-  -s, --submission <path>    submission.json 路径（默认 data/outputs/submission.json）
-```
-
-### 6. 输出说明
-
-`data/outputs/submission.json` 结构：
-
-```json
-{
-  "meta": { "team", "members", "seed", "submittedAt", "apiScopes", "dataEgress" },
-  "m2":   { "reviews": [{ "claimId", "result", "violations", "reasons", "confidence" }] },
-  "m3":   { "duplicateInvoices": [...], "invoiceIssues": [...] },
-  "m4":   { "matches": [...], "unidentified": [...] },
-  "eval": { "extractionAccuracy", "testSetSize", "notes" }
-}
-```
-
-### 7. 校验提交
-
-```bash
-node deploy/qiheng-package/validate-submission.mjs data/outputs/submission.json
-```
-
-### 8. 运行测试
-
-```bash
-npx vitest run          # 单元测试（规则引擎 + M3 + OCR 置信度 + 并发）
+周晓浏览器登录 → /bulk-review 点「全量审核」
+   ↓
+web 入队 PgBoss → 跳转 /jobs/[id]
+   ↓
+worker 消费任务 → runPipeline（M3 → M2 → M4）
+   ↓ onProgress 回调写 PG
+web 500ms 轮询 → SSE 推送进度到浏览器
+   ↓
+完成后查看 M2/M3/M4 结果钻取
+   ↓
+周晓/沈一鸣在 ERP 复核队列做最终放行（AI 不改 claimStatus）
 ```
 
 ---
 
-## 常见问题
+## ✅ 验收指标（10 项全部达标）
+
+| # | 验收项 | 通过标准 | 实测值 |
+|---|--------|----------|--------|
+| 1 | M2 判定准确率 | ≥ 0.85 | **0.933**（28/30） |
+| 2 | M2 违规代码完全一致率 | ≥ 0.80 | **0.800**（24/30） |
+| 3 | M2 陷阱单识别率 | = 1.00 | **1.000** |
+| 4 | M3 重复发票组检出 | ≥ 0.90 | **40 组** |
+| 5 | M4 银行对账匹配 | ≥ 0.15 | **17.6%**（158/899） |
+| 6 | 工程合规 | 全部达标 | 7 scope + 数据出域 + 自建评测 |
+| 7 | 业务有效解决率 | ≥ 0.80 | **100%**（300 单意见回写） |
+| 8 | 周晓可独立操作 | 通过 | docker compose up 全流程跑通 |
+| 9 | Web 应用可用性 | 全流程可跑通 | ✅ 浏览器登录 → 触发 → SSE → 结果 |
+| 10 | SSE 进度推送 | ≤ 500ms | ✅ ~500ms 推送进度帧 |
+
+详见 [测试报告](docs/05-test-report.md)。
+
+---
+
+## 🧪 开发调试
+
+### 运行单元测试
+
+```bash
+npx vitest run          # 34 个测试用例（规则引擎 + M3 + OCR 置信度 + 并发 + Web 鉴权）
+```
+
+### 健康检查
+
+```bash
+curl http://localhost:3000/api/health
+# 返回 { status, checks: { db, worker, erp }, timestamp }
+```
+
+### 查看任务结果
+
+- 浏览器访问 `/jobs/[id]` 查看任务详情
+- 或直查 PG：`SELECT status, progress, result_summary FROM jobs WHERE id = $1;`
+
+---
+
+## 🔧 常见问题
 
 | 问题 | 解决 |
 |------|------|
 | `insufficient_scope` 错误 | ERP 开发者中心重新创建 Key，勾选全部 7 个权限 |
-| `ECONNREFUSED localhost:8081` | `docker start qiheng` 启动 ERP 容器 |
+| `ECONNREFUSED localhost:8081` | ERP 容器未启动，检查 `docker compose ps` |
 | OCR 准确率低 | 检查 LLM API Key 是否有效；Anthropic Claude 多模态效果最佳 |
-| M4 跳过 | 运行 `run` 时输入银行流水 CSV 路径（目录或单个文件均可），或放入 `data/raw/` 后回车使用默认目录 |
-| 429 限流 | SDK 自动指数退避重试，无需处理；如持续失败检查 API Key 配额 |
+| M4 跳过 | 在 `/bank` 页面上传银行流水 CSV，会自动设为当前流水 |
+| 429 限流 | SDK 自动指数退避重试，无需处理 |
+| /settings 改 Key 后 worker 不生效 | `docker compose restart worker`（已知限制，见测试报告缺陷 #5） |
+| worker 离线任务永久 PENDING | /api/health 会显示橙色告警条，重启 worker 后重新入队 |

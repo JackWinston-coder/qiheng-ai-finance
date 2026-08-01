@@ -22,13 +22,24 @@ data/processed/*
 !data/processed/.gitkeep
 data/outputs/*
 !data/outputs/.gitkeep
+# Web 应用用户上传的银行流水等运行时文件
+data/uploads/*
+!data/uploads/.gitkeep
 # 已处理报销单清单（运行时状态，每台机器独立）
 data/processed-claims.json
+# data/ 根目录下的运行时 JSON（登录凭证、调试输出等，子目录已由上面的规则覆盖）
+data/*.json
 *.csv
 *.xlsx
 *.xls
 *.docx
 !*.csv.example
+
+# === Web 应用构建产物 ===
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
 
 # === 备份文件 ===
 arch/

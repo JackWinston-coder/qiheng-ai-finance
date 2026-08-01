@@ -10,6 +10,7 @@ import { runSingleClaim, loadPolicy } from "./m2_engine.ts";
 import { buildDuplicateSet } from "./m3_scanner.ts";
 import { createAnthropicProvider, createOpenAiProvider } from "./llm/index.ts";
 import type { LlmProvider } from "./llm/provider.ts";
+import type { CancelChecker } from "./cancel.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -18,7 +19,11 @@ export function loadPublicLabels(labelsPath?: string): Record<string, any> {
   return JSON.parse(readFileSync(path, "utf-8"));
 }
 
-export async function runEval(config: Config, labelsPath?: string): Promise<SubmissionEval> {
+export async function runEval(
+  config: Config,
+  labelsPath?: string,
+  cancelChecker?: CancelChecker,
+): Promise<SubmissionEval> {
   const labelsData = loadPublicLabels(labelsPath);
   const claimsLabels = labelsData.claims ?? {};
 
@@ -31,6 +36,7 @@ export async function runEval(config: Config, labelsPath?: string): Promise<Subm
         baseURL: config.llmBaseUrl,
         model: config.llmModel,
         providerLabel: "DeepSeek",
+        mode: config.llmProviderMode,
       })
     : createAnthropicProvider(config.llmApiKey, config.llmModel);
 
@@ -52,6 +58,9 @@ export async function runEval(config: Config, labelsPath?: string): Promise<Subm
   let correctViolations = 0;
 
   for (const claimId of ids) {
+    // 取消检查点
+    if (cancelChecker) await cancelChecker.check();
+
     const label = claimsLabels[claimId];
     const expectedVerdict = label.expectedVerdict;
     const expectedViolations = new Set((label.violations ?? []) as string[]);

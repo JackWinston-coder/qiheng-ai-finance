@@ -1,0 +1,73 @@
+# docker-compose.yml
+# 默认包含 qiheng ERP 容器（本地一体化部署）
+# 如 ERP 部署在远程服务器，注释掉 qiheng 段，并在 .env 中设置 QIHENG_BASE_URL / ERP_PORTAL_URL
+
+services:
+  qiheng:
+    image: qiheng-env:1.0-amd64
+    ports:
+      - "8080:8080"
+      - "8081:8081"
+
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: qiheng_web
+      POSTGRES_USER: qiheng
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-qiheng@2026}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U qiheng"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    environment:
+      DATABASE_URL: postgresql://qiheng:${POSTGRES_PASSWORD:-qiheng@2026}@postgres:5432/qiheng_web
+      # ERP API 地址：从 .env 读取，默认 Docker 内部服务名 qiheng:8081
+      QIHENG_BASE_URL: ${QIHENG_BASE_URL:-http://qiheng:8081}
+    ports:
+      - "3001:3001"
+    volumes:
+      - ./.env:/app/.env:ro
+      - ./policy.yaml:/app/policy.yaml:ro
+      - ./data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile.web
+    environment:
+      DATABASE_URL: postgresql://qiheng:${POSTGRES_PASSWORD:-qiheng@2026}@postgres:5432/qiheng_web
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./.env:/app/.env          # web 可写（配置页写 .env）
+      - ./data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      worker:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  pg_data:

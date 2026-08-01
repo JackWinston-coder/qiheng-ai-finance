@@ -476,7 +476,7 @@ if(/Win/i.test(navigator.platform||navigator.userAgentData?.platform||'')){docum
         <ul class="col-list">
           <li>票据影像 OCR + LLM 结构化抽取</li>
           <li>自建评测（30 单公开样例）</li>
-          <li>周晓可独立操作的 CLI 工具</li>
+          <li>周晓可独立操作的 Web 应用</li>
         </ul>
       </div>
       <div class="vrule"></div>
@@ -518,16 +518,16 @@ if(/Win/i.test(navigator.platform||navigator.userAgentData?.platform||'')){docum
     <div class="timeline-h">
       <div class="tl-row">
         <div class="th-node up"><div class="dot"></div>
-          <div class="label"><span class="yr">STEP 1</span><span class="name">打开终端</span></div>
+          <div class="label"><span class="yr">STEP 1</span><span class="name">浏览器登录</span></div>
         </div>
         <div class="th-node down"><div class="dot"></div>
-          <div class="label"><span class="yr">STEP 2</span><span class="name">npx tsx run</span></div>
+          <div class="label"><span class="yr">STEP 2</span><span class="name">全量审核</span></div>
         </div>
         <div class="th-node up accent"><div class="dot"></div>
           <div class="label"><span class="yr">STEP 3 ⚡</span><span class="name">AI 自动审核</span></div>
         </div>
         <div class="th-node down"><div class="dot"></div>
-          <div class="label"><span class="yr">STEP 4</span><span class="name">复核队列</span></div>
+          <div class="label"><span class="yr">STEP 4</span><span class="name">SSE 进度</span></div>
         </div>
         <div class="th-node up"><div class="dot"></div>
           <div class="label"><span class="yr">STEP 5</span><span class="name">人工放行</span></div>
@@ -540,8 +540,8 @@ if(/Win/i.test(navigator.platform||navigator.userAgentData?.platform||'')){docum
         <p class="t-body-sm" style="margin-top:1vh">周晓登录 ERP → 逐单打开报销单 → 查差旅标准 → 查审批记录 → 对比发票影像 → 手写审核意见 → 5-15 分钟/单</p>
       </div>
       <div>
-        <div class="t-cat accent">AFTER · AI + 人工复核</div>
-        <p class="t-body-sm" style="margin-top:1vh">周晓运行 CLI → AI 并发审核 300 单（约 2 分钟） → 在 ERP 复核队列中逐单确认 → 人工只需关注 FLAG/REJECT 单</p>
+        <div class="t-cat accent">AFTER · Web 应用 + 人工复核</div>
+        <p class="t-body-sm" style="margin-top:1vh">周晓浏览器登录 Web 应用 → 点「全量审核」→ worker 并发审核 300 单 → SSE 实时进度 → 在 ERP 复核队列逐单确认 → 人工只需关注 FLAG/REJECT 单</p>
       </div>
     </div>
   </div>
@@ -565,17 +565,17 @@ if(/Win/i.test(navigator.platform||navigator.userAgentData?.platform||'')){docum
       </div>
     </div>
     <div data-anim="up" style="flex:1;display:flex;flex-direction:column;gap:3vh">
-      <!-- Top: CLI → Pipeline -->
+      <!-- Top: Browser → Web -->
       <div style="display:flex;align-items:center;gap:2vw;padding:2vh 2vw;background:var(--grey-1)">
-        <div style="font-family:var(--mono);font-size:max(14px,.8vw);letter-spacing:.14em;opacity:.7;writing-mode:vertical-lr;text-orientation:mixed">ENTRY</div>
+        <div style="font-family:var(--mono);font-size:max(14px,.8vw);letter-spacing:.14em;opacity:.7;writing-mode:vertical-lr;text-orientation:mixed">USER</div>
         <div style="flex:1;display:grid;grid-template-columns:repeat(4,1fr);gap:1.6vw">
-          <div class="card-outlined" style="padding:1.6vh 1.2vw;text-align:center"><span class="t-cat accent">CLI</span><p class="t-body-sm" style="margin-top:.4vh">Commander.js<br/>run / eval / status</p></div>
-          <div class="card-outlined" style="padding:1.6vh 1.2vw;text-align:center"><span class="t-cat accent">Pipeline</span><p class="t-body-sm" style="margin-top:.4vh">M3→M2→M4<br/>主流程编排</p></div>
-          <div class="card-outlined" style="padding:1.6vh 1.2vw;text-align:center"><span class="t-cat accent">Reporter</span><p class="t-body-sm" style="margin-top:.4vh">submission.json<br/>校验 + 生成</p></div>
-          <div class="card-outlined" style="padding:1.6vh 1.2vw;text-align:center"><span class="t-cat accent">Eval</span><p class="t-body-sm" style="margin-top:.4vh">30 单评测<br/>F1 ≥ 0.85</p></div>
+          <div class="card-outlined" style="padding:1.6vh 1.2vw;text-align:center"><span class="t-cat accent">浏览器</span><p class="t-body-sm" style="margin-top:.4vh">localhost:3000<br/>周晓操作入口</p></div>
+          <div class="card-accent" style="padding:1.6vh 1.2vw;text-align:center"><span class="t-cat" style="color:var(--accent-on);opacity:.8">Web (Next.js)</span><p class="t-body-sm" style="color:var(--accent-on);margin-top:.4vh;opacity:.9">SSR 页面 + API Routes<br/>单密码登录 + SSE</p></div>
+          <div class="card-fill" style="padding:1.6vh 1.2vw;text-align:center"><span class="t-cat accent">PostgreSQL</span><p class="t-body-sm" style="margin-top:.4vh">8 张表 + PgBoss<br/>任务队列 + 结果</p></div>
+          <div class="card-outlined" style="padding:1.6vh 1.2vw;text-align:center"><span class="t-cat accent">Worker</span><p class="t-body-sm" style="margin-top:.4vh">PgBoss 消费<br/>调 runPipeline</p></div>
         </div>
       </div>
-      <!-- Middle: Core engines -->
+      <!-- Middle: Core engines (worker process) -->
       <div style="display:flex;align-items:center;gap:2vw;padding:2vh 2vw;background:var(--grey-1)">
         <div style="font-family:var(--mono);font-size:max(14px,.8vw);letter-spacing:.14em;opacity:.7;writing-mode:vertical-lr;text-orientation:mixed">CORE</div>
         <div style="flex:1;display:grid;grid-template-columns:repeat(3,1fr);gap:1.6vw">
@@ -600,17 +600,17 @@ if(/Win/i.test(navigator.platform||navigator.userAgentData?.platform||'')){docum
           <div class="card-outlined" style="padding:1.4vh 1vw;text-align:center"><span class="t-meta">ERP API</span><p class="t-body-sm" style="margin-top:.4vh">7 个 Scope<br/>QihengClient SDK</p></div>
           <div class="card-outlined" style="padding:1.4vh 1vw;text-align:center"><span class="t-meta">Claude API</span><p class="t-body-sm" style="margin-top:.4vh">Sonnet 5<br/>票面 OCR</p></div>
           <div class="card-outlined" style="padding:1.4vh 1vw;text-align:center"><span class="t-meta">policy.yaml</span><p class="t-body-sm" style="margin-top:.4vh">制度规则<br/>唯一配置源</p></div>
-          <div class="card-outlined" style="padding:1.4vh 1vw;text-align:center"><span class="t-meta">bank/*.csv</span><p class="t-body-sm" style="margin-top:.4vh">银行流水<br/>GBK 编码</p></div>
+          <div class="card-outlined" style="padding:1.4vh 1vw;text-align:center"><span class="t-meta">CSV 上传</span><p class="t-body-sm" style="margin-top:.4vh">银行流水管理<br/>Web 上传/切换</p></div>
         </div>
       </div>
       <!-- Tech stack -->
       <div style="display:flex;gap:2vw;align-items:center;padding:1.2vh 2vw;border-top:1px solid var(--border-subtle)">
         <span class="t-cat">技术栈</span>
-        <span class="tag" style="font-size:13px">TypeScript</span>
-        <span class="tag" style="font-size:13px">Node.js</span>
-        <span class="tag" style="font-size:13px">Commander.js</span>
+        <span class="tag" style="font-size:13px">Next.js 14</span>
+        <span class="tag" style="font-size:13px">PostgreSQL</span>
+        <span class="tag" style="font-size:13px">PgBoss</span>
+        <span class="tag" style="font-size:13px">Docker Compose</span>
         <span class="tag" style="font-size:13px">Vitest</span>
-        <span class="tag" style="font-size:13px">YAML 配置</span>
         <span class="tag accent" style="font-size:13px">34 测试通过</span>
       </div>
     </div>
@@ -737,7 +737,7 @@ if(/Win/i.test(navigator.platform||navigator.userAgentData?.platform||'')){docum
       <div class="brief-card" style="border-top-color:var(--grey-3)">
         <span class="card-num" style="color:var(--grey-3)">Σ</span>
         <span class="card-label">Submission</span>
-        <p class="card-note">300 条 review + M3 issues + M4 matches → submission.json → 校验（15+ 项检查）→ 评分。</p>
+        <p class="card-note">300 条 review + M3 issues + M4 matches → PG 8 张表 + submission.json → 校验（15+ 项检查）→ 评分。</p>
       </div>
       <div class="brief-card">
         <span class="card-num" style="font-size:2vw">🔑</span>
@@ -746,8 +746,8 @@ if(/Win/i.test(navigator.platform||navigator.userAgentData?.platform||'')){docum
       </div>
       <div class="brief-card">
         <span class="card-num" style="font-size:2vw">⚡</span>
-        <span class="card-label">并发处理</span>
-        <p class="card-note">可配置并发数（默认 5），300 单约 2 分钟完成。M3 先执行产出 duplicateSet，M2 依赖此结果查重。</p>
+        <span class="card-label">并发 + Web 触发</span>
+        <p class="card-note">Web 入队 → worker 消费 → 可配置并发（默认 5），300 单约 2 分钟完成。SSE 实时推送进度到浏览器。</p>
       </div>
     </div>
   </div>
@@ -782,9 +782,9 @@ if(/Win/i.test(navigator.platform||navigator.userAgentData?.platform||'')){docum
       <div class="bar-tower">
         <div class="cap"><svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="1"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
         <div class="body-block h-3">
-          <span class="lbl">TS CLI</span>
-          <span class="nb">TypeScript<span class="unit">+ 终端</span></span>
-          <p class="sub">tsc --noEmit 零错误，34 测试通过，周晓只需终端。审核结果在 ERP 查看。</p>
+          <span class="lbl">Web 应用</span>
+          <span class="nb">Next.js<span class="unit">+ 浏览器</span></span>
+          <p class="sub">周晓浏览器操作，SSE 实时进度，docker compose 一键部署。判定逻辑零改动复用。</p>
         </div>
       </div>
       <div class="bar-tower">
@@ -872,7 +872,7 @@ if(/Win/i.test(navigator.platform||navigator.userAgentData?.platform||'')){docum
       <div style="width:40px;height:2px;background:var(--accent)"></div>
       <div>
         <div class="t-cat accent">取得什么结果</div>
-        <h2 class="h-xl-zh" style="font-size:min(5.2vw,9.2vh);margin-top:.6vh">8 项验收指标全部达标</h2>
+        <h2 class="h-xl-zh" style="font-size:min(5.2vw,9.2vh);margin-top:.6vh">10 项验收指标全部达标</h2>
       </div>
     </div>
     <div data-anim="ledger" class="ledger-block">
@@ -924,12 +924,13 @@ if(/Win/i.test(navigator.platform||navigator.userAgentData?.platform||'')){docum
     <div class="split-half">
       <div class="half b-grey" style="padding:4vh 2.6vw;justify-content:flex-start;gap:1.6vh">
         <div class="t-cat accent">Demo 1 · 正常流程</div>
-        <h3 class="t-h-prod">评测 30 单公开样例跑通</h3>
-        <p class="t-body-sm" style="font-family:var(--mono)">npx tsx src/cli.ts eval</p>
+        <h3 class="t-h-prod">浏览器登录 → 全量审核 → SSE 进度</h3>
+        <p class="t-body-sm" style="font-family:var(--mono)">http://localhost:3000 → /bulk-review</p>
         <ul style="list-style:none;display:flex;flex-direction:column;gap:1vh;margin-top:.6vh">
-          <li class="t-body-sm">→ 加载发票台账 → 构建 duplicateSet</li>
-          <li class="t-body-sm">→ 逐单审核 30 单（OCR + 规则引擎）</li>
-          <li class="t-body-sm">→ 输出：判定 93.3% / 违规一致 80.0%</li>
+          <li class="t-body-sm">→ 周晓浏览器登录 Web 应用</li>
+          <li class="t-body-sm">→ 点「全量审核」→ worker 消费任务</li>
+          <li class="t-body-sm">→ SSE 实时推送 M2 进度（120/300…）</li>
+          <li class="t-body-sm">→ 完成后查看 M2/M3/M4 结果钻取</li>
         </ul>
       </div>
       <div class="half r-border" style="padding:4vh 2.6vw;justify-content:flex-start;gap:1.6vh">
@@ -938,14 +939,14 @@ if(/Win/i.test(navigator.platform||navigator.userAgentData?.platform||'')){docum
         <p class="t-body-sm">展示 AI 违规拦截能力</p>
         <ul style="list-style:none;display:flex;flex-direction:column;gap:1vh;margin-top:.6vh">
           <li class="t-body-sm">→ AI 判定 REJECT + MISSING_APPROVAL_OVERTIME_TAXI</li>
-          <li class="t-body-sm">→ POST /review 回写 ERP，返回 200</li>
-          <li class="t-body-sm">→ claimStatus 保持 PENDING，沈一鸣人工复核</li>
+          <li class="t-body-sm">→ worker 回写 ERP，claimStatus 保持 PENDING</li>
+          <li class="t-body-sm">→ Web 任务详情页展示违规列表</li>
           <li class="t-body-sm">→ 权责清晰：AI 建议、人决策</li>
         </ul>
       </div>
     </div>
     <div style="margin-top:1.6vh;padding:1.4vh 2vw;background:var(--grey-1);border-left:3px solid var(--accent)">
-      <p class="t-body-sm">全量 run（300 单 M2+M3+M4）已跑通产出 submission.json，Demo 聚焦评测流程避免重复耗时。</p>
+      <p class="t-body-sm">全量审核（300 单 M2+M3+M4）已通过 Web 应用跑通，结果落 PG 8 张表 + submission.json。Demo 聚焦浏览器操作流程。</p>
     </div>
   </div>
 </section>
@@ -979,8 +980,8 @@ if(/Win/i.test(navigator.platform||navigator.userAgentData?.platform||'')){docum
       </div>
       <div class="risk-card" style="border-left-color:var(--grey-3)">
         <span class="risk-tag" style="color:var(--grey-3)">⚠ 限制 3</span>
-        <h3 class="risk-title">M4 保守匹配策略</h3>
-        <p class="risk-desc">741 笔未识别（保守策略：宁可漏匹不可错配），匹配率 17.6% 有提升空间。</p>
+        <h3 class="risk-title">M4 保守匹配 + 配置需重启</h3>
+        <p class="risk-desc">M4 匹配率 17.6% 有提升空间；Web 配置页改 Key 后需手动 docker compose restart worker 生效。</p>
       </div>
       <div class="risk-card">
         <span class="risk-tag">→ 下一步 1</span>
@@ -989,13 +990,13 @@ if(/Win/i.test(navigator.platform||navigator.userAgentData?.platform||'')){docum
       </div>
       <div class="risk-card">
         <span class="risk-tag">→ 下一步 2</span>
-        <h3 class="risk-title">扩展评测 + 接入审批流</h3>
-        <p class="risk-desc">评测集扩展至 270 单隐藏集验证泛化；AI 意见直接进入沈一鸣复核队列。</p>
+        <h3 class="risk-title">扩展评测 + 配置热加载</h3>
+        <p class="risk-desc">评测集扩展至 270 单隐藏集验证泛化；Web 配置页改 Key 后自动通知 worker 热加载，无需重启。</p>
       </div>
       <div class="risk-card">
         <span class="risk-tag">→ 下一步 3</span>
-        <h3 class="risk-title">全财务部推广 ROI</h3>
-        <p class="risk-desc">6 人 × 节省 30% 工时；300 单积压从 15 工作日降至分钟级，预计 APPROVE 80% 直接通过。</p>
+        <h3 class="risk-title">生产部署 + 全部门推广</h3>
+        <p class="risk-desc">加 HTTPS 反代 + 登录限流；6 人节省 30% 工时，300 单积压从 15 工作日降至分钟级。</p>
       </div>
     </div>
   </div>
@@ -1048,7 +1049,7 @@ if(/Win/i.test(navigator.platform||navigator.userAgentData?.platform||'')){docum
             <div style="font-family:var(--sans);font-weight:200;font-size:min(4.4vw,7.8vh);line-height:.9;color:var(--accent)">03</div>
             <div>
               <h3 style="font-family:var(--sans),var(--sans-zh);font-weight:400;font-size:max(18px,1.8vw);line-height:1.2;letter-spacing:-.015em;color:var(--accent);margin-bottom:1vh">周晓可用 = 项目成功</h3>
-              <p style="font-family:var(--sans),var(--sans-zh);font-size:max(16px,.94vw);line-height:1.6;color:var(--text-secondary);font-weight:400">CLI 一键执行，结果在 ERP 复核，出错有处置指引——唯一的真实使用者能独立操作。</p>
+              <p style="font-family:var(--sans),var(--sans-zh);font-size:max(16px,.94vw);line-height:1.6;color:var(--text-secondary);font-weight:400">浏览器一键操作，SSE 实时进度，结果在 ERP 复核——唯一的真实使用者能独立操作。</p>
             </div>
           </div>
         </div>

@@ -12,6 +12,38 @@ import type { LlmProvider } from "./llm/provider.ts";
 import { readFileSync, existsSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
+import type { CancelChecker } from "./cancel.ts";
+
+/** 流水线进度事件 */
+export interface PipelineProgress {
+  phase: "INIT" | "M3" | "M2" | "M4" | "DONE";
+  current: number;
+  total: number;
+  detail?: {
+    approve?: number;
+    reject?: number;
+    flag?: number;
+    duplicateGroups?: number;
+    invoiceIssues?: number;
+    matches?: number;
+  };
+}
+
+/** runPipeline 选项 */
+export interface PipelineOptions {
+  /** 跳过 M4 银行对账（默认 false） */
+  skipM4?: boolean;
+  /** 银行流水文件路径 */
+  bankPath?: string;
+  /** 强制重跑所有报销单（忽略已处理清单，默认 false） */
+  force?: boolean;
+  /** 选单审核：只跑指定的 claimIds（仅影响 M2，M3 仍全量） */
+  claimIds?: string[];
+  /** 进度回调 */
+  onProgress?: (p: PipelineProgress) => void;
+  /** 取消检查器（由 worker 注入；检查到 CANCELING 抛 JobCancelledError） */
+  cancelChecker?: CancelChecker;
+}
 
 /**
  * 获取当前北京时间 (CST +08:00) 的 ISO 8601 字符串。
@@ -31,7 +63,7 @@ function createProvider(config: Config): LlmProvider {
       baseURL: config.llmBaseUrl,
       model: config.llmModel,
       providerLabel: config.llmModel,
-      noTools: config.llmNoTools,
+      mode: config.llmProviderMode,
     });
   }
   return createAnthropicProvider(config.llmApiKey, config.llmModel);
@@ -88,19 +120,26 @@ export function computeEvalMetrics(reviews: Array<{ claimId: string; violations:
  * 执行完整流水线：M3 → M2 → M4 → Submission。
  *
  * @param config 全局配置
- * @param skipM4 是否跳过 M4（默认执行，M4 是加分项）
- * @param bankPath 银行流水路径（可选）
- * @param force 是否强制重跑所有报销单（忽略已处理清单，默认 false 即跳过已处理）
+ * @param options 选项对象（skipM4 / bankPath / force / claimIds / onProgress）
  */
 export async function runPipeline(
   config: Config,
-  skipM4 = false,
-  bankPath?: string,
-  force = false,
+  options?: PipelineOptions,
 ): Promise<Submission> {
+  const {
+    skipM4 = false,
+    bankPath,
+    force = false,
+    claimIds,
+    onProgress,
+    cancelChecker,
+  } = options ?? {};
+  const checkCancel = () => cancelChecker?.check() ?? Promise.resolve();
+
   // ── 1. 初始化 ERP 客户端 ──────────────────────────────────
   initClient(config);
   console.log("ERP 客户端已初始化");
+  onProgress?.({ phase: "INIT", current: 1, total: 4 });
 
   // ── 2. 加载制度规则 (policy.yaml) ───────────────────────
   const policy = loadPolicy();
@@ -111,6 +150,7 @@ export async function runPipeline(
   console.log(`LLM Provider: ${llmProvider.provider} / ${llmProvider.model}`);
 
   // ── 4. M3: 发票全量扫描（先跑，为 M2 提供 duplicateSet） ──
+  await checkCancel();
   console.log("=".repeat(60));
   console.log("M3: 发票异常扫描开始");
   console.log("=".repeat(60));
@@ -131,15 +171,35 @@ export async function runPipeline(
       `${duplicateSet.size} 组重复 (invoiceCode+invoiceNo)`,
     ].join(""),
   );
-
-  // ── 5. M2: 300 单报销审核 ──────────────────────────────────
-  console.log("=".repeat(60));
-  console.log("M2: 智能报销审核开始 (300 单)");
-  console.log("=".repeat(60));
-
-  const reviews = await runM2(duplicateSet, llmProvider, config.m2Concurrency, {
-    skipProcessed: !force,
+  onProgress?.({
+    phase: "M3",
+    current: 1,
+    total: 1,
+    detail: {
+      duplicateGroups: duplicateInvoices.length,
+      invoiceIssues: invoiceIssues.length,
+    },
   });
+
+  // ── 5. M2: 报销审核 ──────────────────────────────────
+  await checkCancel();
+  console.log("=".repeat(60));
+  console.log(
+    claimIds && claimIds.length > 0
+      ? `M2: 智能报销审核开始 (选单 ${claimIds.length} 单)`
+      : "M2: 智能报销审核开始 (300 单)",
+  );
+  console.log("=".repeat(60));
+
+  const reviews = await runM2(
+    duplicateSet,
+    llmProvider,
+    config.m2Concurrency,
+    { skipProcessed: !force },
+    claimIds,
+    onProgress,
+    cancelChecker,
+  );
 
   const approve = reviews.filter((r) => r.result === "APPROVE").length;
   const reject = reviews.filter((r) => r.result === "REJECT").length;
@@ -153,6 +213,7 @@ export async function runPipeline(
   let matches: BankMatch[] = [];
   let unidentified: string[] = [];
   if (!skipM4) {
+    await checkCancel();
     console.log("=".repeat(60));
     console.log("M4: 银行对账开始");
     console.log("=".repeat(60));
@@ -164,6 +225,12 @@ export async function runPipeline(
         `M4 对账完成：${matches.length} 笔匹配, ` +
           `${unidentified.length} 笔未识别`,
       );
+      onProgress?.({
+        phase: "M4",
+        current: 1,
+        total: 1,
+        detail: { matches: matches.length },
+      });
     } catch (e) {
       console.warn(`M4 执行异常（跳过）：${e}`);
     }
@@ -214,6 +281,7 @@ export async function runPipeline(
     eval: computeEvalMetrics(reviews),
   };
 
+  onProgress?.({ phase: "DONE", current: reviews.length, total: reviews.length });
   console.log("Submission 对象构建完成");
   return submission;
 }

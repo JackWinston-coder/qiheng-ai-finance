@@ -22,6 +22,7 @@ import {
 import { ALL_RULES } from "./rules.ts";
 import { extractInvoiceFields, shouldExtract, computeOcrConfidence } from "./ocr.ts";
 import { loadProcessedSet, saveProcessedSet } from "./processed-claims.ts";
+import type { CancelChecker } from "./cancel.ts";
 
 // ── Policy 加载 ────────────────────────────────────────────────
 
@@ -360,6 +361,18 @@ export interface RunM2Options {
   processedPath?: string;
 }
 
+/** M2 阶段进度事件（与 PipelineProgress 的 M2 形态结构兼容） */
+export interface M2Progress {
+  phase: "M2";
+  current: number;
+  total: number;
+  detail?: {
+    approve?: number;
+    reject?: number;
+    flag?: number;
+  };
+}
+
 /** 每 N 单落盘一次 checkpoint，防止崩溃丢失进度 */
 const CHECKPOINT_INTERVAL = 10;
 
@@ -372,7 +385,14 @@ export async function runM2(
   provider: LlmProvider,
   concurrency = 5,
   options?: RunM2Options,
+  claimIds?: string[],
+  onProgress?: (p: M2Progress) => void,
+  cancelChecker?: CancelChecker,
 ): Promise<ReviewResult[]> {
+  // 选单审核分支：指定 claimIds 时绕过 processedSet，按 ID 批量拉取
+  if (claimIds && claimIds.length > 0) {
+    return runM2ByIds(claimIds, duplicateSet, provider, concurrency, onProgress, cancelChecker);
+  }
   // 1. 一次性加载参考数据
   console.log("[M2] Loading reference data...");
   const travelStandards = await getTravelStandards();
@@ -428,6 +448,9 @@ export async function runM2(
         processedSet,
         options,
         totalSeen,
+        onProgress,
+        allValidResults,
+        cancelChecker,
       );
       allValidResults.push(...processed);
       skippedProcessed += skippedProc;
@@ -452,6 +475,9 @@ export async function runM2(
       processedSet,
       options,
       totalSeen,
+      onProgress,
+      allValidResults,
+      cancelChecker,
     );
     allValidResults.push(...processed);
     skippedProcessed += skippedProc;
@@ -507,6 +533,9 @@ async function processAndSubmitBatch(
   processedSet: Set<string>,
   options: RunM2Options | undefined,
   totalSeen: number,
+  onProgress?: (p: M2Progress) => void,
+  allValidResultsSoFar?: ReviewResult[],
+  cancelChecker?: CancelChecker,
 ): Promise<{
   processed: ReviewResult[];
   skippedProc: number;
@@ -516,6 +545,7 @@ async function processAndSubmitBatch(
   let skippedProc = 0;
   let skippedErr = 0;
   let newProc = 0;
+  let batchDone = 0; // batch 内已完成数（含跳过/失败），用于真实进度
   const processed: ReviewResult[] = [];
 
   // 并发处理 + 回写（一个 worker 完成一单的"审核 + 回写"全流程）
@@ -525,9 +555,13 @@ async function processAndSubmitBatch(
     async (claimSummary) => {
       const claimId = claimSummary.id as string;
 
+      // 取消检查点（每单前检查，间隔 3s 由 CancelChecker 内部节流）
+      if (cancelChecker) await cancelChecker.check();
+
       // 跳过已处理
       if (options?.skipProcessed && processedSet.has(claimId)) {
         skippedProc++;
+        batchDone++;
         return null;
       }
 
@@ -550,11 +584,19 @@ async function processAndSubmitBatch(
           (err as Error).message ?? err,
         );
         skippedErr++;
+        batchDone++;
+        if (batchDone % 10 === 0 || batchDone === batch.length) {
+          console.log(`[M2] Batch ${batchNo}: ${batchDone}/${batch.length} done (total ${totalSeen} seen)`);
+        }
         return null;
       }
 
       if (!reviewResult) {
         skippedErr++;
+        batchDone++;
+        if (batchDone % 10 === 0 || batchDone === batch.length) {
+          console.log(`[M2] Batch ${batchNo}: ${batchDone}/${batch.length} done (total ${totalSeen} seen)`);
+        }
         return null;
       }
 
@@ -582,16 +624,17 @@ async function processAndSubmitBatch(
         );
       }
 
-      // 进度日志
-      const done = totalSeen; // 简化：用 totalSeen 作为近似进度
-      if (done % 10 === 0 || done === 1) {
-        console.log(`[M2] Batch ${batchNo} progress: ${done} seen`);
+      // 进度日志：用 batch 内已完成数，每 10 单或末尾打印一次
+      batchDone++;
+      if (batchDone % 10 === 0 || batchDone === batch.length) {
+        console.log(`[M2] Batch ${batchNo}: ${batchDone}/${batch.length} done (total ${totalSeen} seen)`);
       }
 
       return reviewResult;
     },
     (err) => {
       skippedErr++;
+      batchDone++;
       console.error(`[M2] Worker error: ${err.message}`);
     },
   );
@@ -600,5 +643,113 @@ async function processAndSubmitBatch(
     if (r) processed.push(r);
   }
 
+  // onProgress 回调（全量模式：用累计结果统计 approve/reject/flag）
+  if (onProgress) {
+    const combined = [...(allValidResultsSoFar ?? []), ...processed];
+    const approveSoFar = combined.filter((r) => r.result === "APPROVE").length;
+    const rejectSoFar = combined.filter((r) => r.result === "REJECT").length;
+    const flagSoFar = combined.filter((r) => r.result === "FLAG").length;
+    onProgress({
+      phase: "M2",
+      current: totalSeen,
+      total: totalSeen, // 流式模式 total 持续增长
+      detail: { approve: approveSoFar, reject: rejectSoFar, flag: flagSoFar },
+    });
+  }
+
   return { processed, skippedProc, skippedErr, newProc };
+}
+
+/**
+ * 选单审核：按指定 claimIds 拉 detail 并处理，绕过 processedSet。
+ * 复用 _processClaim（判定逻辑零改动），数据拉取从流式改为按 ID 批量。
+ */
+async function runM2ByIds(
+  claimIds: string[],
+  duplicateSet: Set<string>,
+  provider: LlmProvider,
+  concurrency: number,
+  onProgress?: (p: M2Progress) => void,
+  cancelChecker?: CancelChecker,
+): Promise<ReviewResult[]> {
+  console.log(`[M2] 选单审核：${claimIds.length} 单`);
+
+  // 1. 加载参考数据
+  const travelStandards = await getTravelStandards();
+  const cities = await getCities();
+  const policy = loadPolicy();
+
+  const cityTiers: Record<string, string> = {};
+  for (const c of cities) {
+    cityTiers[c.name] = (c.tier as string) ?? "TIER3";
+  }
+
+  const total = claimIds.length;
+  const results: ReviewResult[] = [];
+  let processed = 0;
+
+  // 2. 并发拉取 detail + approvals，处理（复用 _processClaim）
+  const processed_results = await runConcurrently(
+    claimIds.map((id) => ({ id })),
+    concurrency,
+    async (claimSummary) => {
+      const claimId = claimSummary.id as string;
+      // 取消检查点
+      if (cancelChecker) await cancelChecker.check();
+      try {
+        const claimDetail = await getClaimDetail(claimId);
+        const approvals = await getApprovals(claimId);
+        const reviewResult = await _processClaim(
+          claimDetail,
+          approvals,
+          travelStandards,
+          cityTiers,
+          policy,
+          duplicateSet,
+          provider,
+        );
+        return reviewResult;
+      } catch (err) {
+        console.error(
+          `[M2] 选单审核失败 ${claimId}:`,
+          (err as Error).message ?? err,
+        );
+        return null;
+      }
+    },
+    (err) => {
+      console.error(`[M2] Worker error: ${err.message}`);
+    },
+  );
+
+  // 3. 回写 ERP + 进度推送（选单审核也回写，但不更新 processedSet）
+  for (const r of processed_results) {
+    if (!r) {
+      processed++;
+      continue;
+    }
+    try {
+      await submitReview(r.claimId, r.result, r.reasons, r.confidence);
+    } catch (err) {
+      console.error(
+        `[M2] 回写失败 ${r.claimId}:`,
+        (err as Error).message ?? err,
+      );
+    }
+    results.push(r);
+    processed++;
+
+    const approve = results.filter((x) => x.result === "APPROVE").length;
+    const reject = results.filter((x) => x.result === "REJECT").length;
+    const flag = results.filter((x) => x.result === "FLAG").length;
+    onProgress?.({
+      phase: "M2",
+      current: processed,
+      total,
+      detail: { approve, reject, flag },
+    });
+  }
+
+  console.log(`[M2] 选单审核完成：${results.length}/${total} 单成功`);
+  return results;
 }

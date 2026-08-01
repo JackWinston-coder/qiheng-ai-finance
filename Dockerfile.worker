@@ -1,0 +1,41 @@
+# Dockerfile.worker
+FROM node:20-alpine AS builder
+WORKDIR /app
+
+# 国内镜像源加速（Alpine apk + npm）
+RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories \
+    && npm config set registry https://registry.npmmirror.com
+
+# 安装 bcrypt 原生编译依赖（仅 builder 阶段需要）
+RUN apk add --no-cache python3 make g++
+
+# 先装根依赖
+COPY package*.json ./
+RUN npm ci
+
+# 装 worker 依赖
+COPY worker/package*.json ./worker/
+RUN cd worker && npm ci
+
+# 拷贝源码
+COPY . .
+
+# 类型检查（worker tsconfig extends 根 tsconfig.base.json）
+RUN cd worker && npx tsc --noEmit
+
+FROM node:20-alpine
+WORKDIR /app
+
+# 拷贝依赖
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/worker/node_modules ./worker/node_modules
+
+# 拷贝源码
+COPY --from=builder /app/src ./src
+COPY --from=builder /app/libs ./libs
+COPY --from=builder /app/worker ./worker
+COPY --from=builder /app/policy.yaml ./policy.yaml
+COPY --from=builder /app/tests ./tests
+COPY --from=builder /app/package*.json ./
+
+CMD ["npx", "tsx", "worker/src/index.ts"]

@@ -1,0 +1,16 @@
+**/node_modules
+**/.git
+**/.next
+**/.turbo
+**/coverage
+**/.nyc_output
+data/outputs/**
+data/uploads/**
+data/processed-claims.json
+data/raw/**
+*.md
+deploy/**
+docs/**
+phase-1-course/**
+.gitignore
+.env

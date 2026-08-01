@@ -23,6 +23,14 @@ function isRetryable(status: number | undefined): boolean {
   return status === 429 || (status != null && status >= 500 && status < 600);
 }
 
+/** 判断是否为超时错误（OpenAI SDK 超时抛 APIUserAbortError，无 status；fetch 超时也可能抛普通 Error） */
+function isTimeoutError(err: any): boolean {
+  if (!err) return false;
+  const msg = (err.message ?? "").toLowerCase();
+  if (err.name === "APIUserAbortError") return true;
+  return msg.includes("timeout") || msg.includes("timed out") || msg.includes("aborted");
+}
+
 // ── 提取字段 ────────────────────────────────────────────────
 
 const SYSTEM_PROMPT = [
@@ -99,7 +107,7 @@ function mapToExtraction(raw: RawInput, rawResponse: string): OCExtraction {
   return e;
 }
 
-// ── JSON 模式 system prompt（noTools 模式下使用）────────────────
+// ── JSON 模式 system prompt（useJsonMode=true 时使用）────────────────
 
 const JSON_MODE_PROMPT = [
   "你是发票 OCR 助手。提取发票图片中的关键信息。",
@@ -138,6 +146,17 @@ function cleanJson(text: string): string {
   return t;
 }
 
+// ── 思考模型识别（auto 模式下判定走 JSON 还是 tools）──────────────────
+
+function isThinkingModel(model: string): boolean {
+  const m = model.toLowerCase();
+  if (/qwen[-_]?3/.test(m)) return true;
+  if (/deepseek[-_]?r/.test(m) || m.includes("deepseek-reasoner")) return true;
+  if (/glm[-_]?4\.6v$/.test(m) || (/glm[-_]?4\.6/.test(m) && !m.includes("flash"))) return true;
+  if (m.includes("glm-z1") || m.includes("reasoner") || m.includes("thinking")) return true;
+  return false;
+}
+
 // ── Provider ────────────────────────────────────────────────
 
 export interface OpenAiProviderOptions {
@@ -145,12 +164,25 @@ export interface OpenAiProviderOptions {
   baseURL: string;
   model: string;
   providerLabel: string;
-  /** 设为 true 时不使用 function calling，改为在 prompt 中要求输出 JSON（适用于 DeepSeek-OCR 等不支持工具调用的模型） */
-  noTools?: boolean;
+  /** 调用模式：json（默认，prompt 输出 JSON）/ tools（function calling）/ auto */
+  mode?: "json" | "tools" | "auto";
 }
 
 export function createOpenAiProvider(opts: OpenAiProviderOptions): LlmProvider {
-  const client = new OpenAI({ apiKey: opts.apiKey, baseURL: opts.baseURL });
+  // 超时 90s + 关闭 SDK 内置重试（由下方 MAX_RETRIES 逻辑自行重试，仅对瞬时错误重试）
+  // 硅基流动 API 偶发 hang；Qwen3 reasoning 偶发较长，60s 边界超时，放宽到 90s
+  const client = new OpenAI({
+    apiKey: opts.apiKey,
+    baseURL: opts.baseURL,
+    timeout: 90_000,
+    maxRetries: 0,
+  });
+  // json（默认）→ useJsonMode=true；tools → false；auto → 按模型名判定
+  const useJsonMode = opts.mode === "tools" ? false
+    : opts.mode === "auto" ? isThinkingModel(opts.model)
+    : true;
+
+  console.log(`[OCR] ${opts.model} → ${useJsonMode ? "JSON 模式" : "tools 模式"}`);
 
   return {
     provider: opts.providerLabel,
@@ -166,7 +198,7 @@ export function createOpenAiProvider(opts: OpenAiProviderOptions): LlmProvider {
         }
         try {
           const messages: any[] = [
-            { role: "system", content: opts.noTools ? JSON_MODE_PROMPT : SYSTEM_PROMPT },
+            { role: "system", content: useJsonMode ? JSON_MODE_PROMPT : SYSTEM_PROMPT },
             {
               role: "user",
               content: [
@@ -174,18 +206,23 @@ export function createOpenAiProvider(opts: OpenAiProviderOptions): LlmProvider {
                   type: "image_url",
                   image_url: { url: toDataUri(imageBytes, mimeType) },
                 },
-                { type: "text", text: opts.noTools ? "请输出JSON。" : "请提取这张发票/收据上的关键信息。" },
+                { type: "text", text: useJsonMode ? "请输出JSON。" : "请提取这张发票/收据上的关键信息。" },
               ],
             },
           ];
 
           const params: any = {
             model: opts.model,
+            // 固定 1024：思考模型在 token 配额充足时会进入 thinking 模式，
+            // reasoning 占满 tokens 导致 content 为空。1024 配额下模型直接输出 JSON 到 content。
             max_tokens: 1024,
+            // temperature=0：消除随机性，避免同一张发票识别出不同税号
+            // （曾出现 91320594MA1TXXXX7Q 偶发识别为 XXXXXQ 导致误判 INVOICE_TAXNO_MISMATCH）
+            temperature: 0,
             messages,
           };
 
-          if (!opts.noTools) {
+          if (!useJsonMode) {
             params.tools = [{ type: "function", function: FUNCTION_DEF }];
             params.tool_choice = { type: "function", function: { name: "extract_invoice" } };
           }
@@ -197,16 +234,29 @@ export function createOpenAiProvider(opts: OpenAiProviderOptions): LlmProvider {
           const msg = choice?.message;
           const content = msg?.content ?? "";
 
-          // noTools 模式：直接从 content 解析 JSON
-          if (opts.noTools) {
-            const cleaned = cleanJson(content);
-            try {
-              const parsed = JSON.parse(cleaned);
-              return mapToExtraction(parsed as RawInput, rawJson);
-            } catch {
-              lastErr = "JSON解析失败: " + cleaned.slice(0, 80);
-              continue;
+          // JSON 模式：content 优先，为空时回退 reasoning_content（Qwen3.6-A3B 等 MoE 模型把结果放这里）
+          if (useJsonMode) {
+            const reasoning = (msg as any)?.reasoning_content as string | undefined;
+            const candidates = [content, reasoning].filter((s): s is string => !!s && s.trim() !== "");
+            for (const cand of candidates) {
+              const cleaned = cleanJson(cand);
+              if (!cleaned) continue;
+              try {
+                return mapToExtraction(JSON.parse(cleaned) as RawInput, rawJson);
+              } catch { /* 尝试下一个候选 */ }
             }
+            // content 和 reasoning 都没直接可解析的 JSON，尝试从 reasoning 末尾提取 {...} 片段
+            // （思考模型常在 reasoning 里写出完整 JSON 但没复制到 content）
+            if (reasoning) {
+              const jsonMatch = reasoning.match(/\{[\s\S]*\}/);
+              if (jsonMatch) {
+                try {
+                  return mapToExtraction(JSON.parse(jsonMatch[0]) as RawInput, rawJson);
+                } catch { /* 片段也不完整 */ }
+              }
+            }
+            lastErr = "JSON 解析失败: content 与 reasoning_content 均无有效 JSON";
+            continue;
           }
 
           // tools 模式：优先 tool_calls
@@ -258,12 +308,12 @@ export function createOpenAiProvider(opts: OpenAiProviderOptions): LlmProvider {
             console.error(
               `[OCR] ${opts.model} 不支持 function calling（空响应，reasoning 占 ${(res.usage as any)?.completion_tokens_details?.reasoning_tokens ?? "?"} tokens）`,
             );
-            console.error(`[OCR] 建议: 切换到 glm-4.6v-flash（已验证支持 tools），或设置 LLM_NO_TOOLS=true 使用 JSON 模式`);
+            console.error(`[OCR] 建议: 切换到 glm-4.6v-flash（已验证支持 tools），或设置 LLM_PROVIDER_MODE=json 使用 JSON 模式`);
             return {
               buyerName: null, buyerTaxNo: null, totalFen: null,
               invoiceCode: null, invoiceNo: null, issuedOn: null,
               confidence: 0,
-              rawResponse: `模型 ${opts.model} 不支持 function calling，请使用 noTools 模式或换用支持 tools 的模型`,
+              rawResponse: `模型 ${opts.model} 不支持 function calling，请设置 LLM_PROVIDER_MODE=json 使用 JSON 模式`,
             };
           }
 
@@ -273,8 +323,8 @@ export function createOpenAiProvider(opts: OpenAiProviderOptions): LlmProvider {
           break;
         } catch (err: any) {
           lastErr = err.message ?? String(err);
-          // 仅 429/5xx 瞬时错误重试，其他直接失败
-          if (isRetryable(err.status)) continue;
+          // 429/5xx 瞬时错误 或 超时 → 重试；其他直接失败
+          if (isRetryable(err.status) || isTimeoutError(err)) continue;
           break;
         }
       }
