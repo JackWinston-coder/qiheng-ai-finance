@@ -198,7 +198,57 @@ bank/*.csv (GBK 编码)
 
 ---
 
-## 5. 规则判定优先级
+## 5. 数据来源
+
+| 数据来源 | 类型 | 用途 | 访问方式 | scope |
+|----------|------|------|----------|-------|
+| `/v1/expense-claims` | ERP API | 300 单 PENDING 报销明细（lines/trip/jobLevel/submittedAt） | QihengClient，游标分页 | `expense:read` |
+| `/v1/expense-claims/{id}/review` | ERP API | 审核意见回写（result/violations/reasons） | POST，不改 claimStatus | `expense:review` |
+| `/v1/approvals` | ERP API | 特批记录（SPECIAL_APPROVE + actedAt 时序判定） | QihengClient | `approval:read` |
+| `/v1/attachments/{id}/content` | ERP API | 票据影像二进制（base64 传 LLM） | QihengClient | `attachment:read` |
+| `/v1/invoices` | ERP API | 23,509 张发票全量台账（M3 查重 + 票面扫描） | QihengClient，游标分页 | `invoice:read` |
+| `/v1/travel-standards` | ERP API | 差旅标准（4 职级 × 3 档城市） | QihengClient | `master-data:read` |
+| `/v1/receivables` | ERP API | 应收账款（M4 银行对账匹配） | QihengClient | `receivable:read` |
+| `policy.yaml` | 本地配置 | 公司全称/税号/税率/行为规则（v3.2 第十三条等） | `loadPolicy()` | — |
+| `bank/*.csv` | 本地文件（GBK） | 银行流水（M4 对账输入） | 引号感知 CSV 解析 | — |
+| LLM API | 外部服务 | 票面影像 OCR 抽取（6 字段） | `LlmProvider` 接口 | — |
+| `tests/fixtures/public-sample-labels.json` | 本地文件 | 30 单公开样例标注（自建评测） | `loadPublicLabels()` | — |
+
+---
+
+## 6. 系统接入
+
+### 6.1 ERP 开放平台接入
+
+| 项 | 说明 |
+|----|------|
+| 部署形态 | Docker 容器 `qiheng`，门户 `localhost:8080` + 开放平台 `localhost:8081` |
+| 认证 | `X-Api-Key` 请求头，在 ERP 门户「开发者中心」创建 |
+| 权限 | 7 个 scope：`expense:read` `expense:review` `approval:read` `attachment:read` `invoice:read` `master-data:read` `receivable:read` |
+| SDK | 官方 `QihengClient`（libs/typescript/），内置 429 指数退避、游标分页、错误码解析 |
+| 限制 | 数据库端口不对外开放（硬约束第 1 条），全部走 API |
+
+### 6.2 LLM 接入
+
+| 项 | 说明 |
+|----|------|
+| 抽象层 | `LlmProvider` 接口（`llm/provider.ts`），OCR 模块只依赖接口不感知厂商 |
+| 实现 A | `AnthropicClaudeProvider` — tool_use 协议，默认模型 `claude-sonnet-5-20251001` |
+| 实现 B | `OpenAiProvider` — function calling 协议，兼容 DeepSeek（baseURL 可配） |
+| 切换 | `LLM_PROVIDER` 环境变量，工厂函数 `createProvider(config)` 选择实现 |
+| 出域声明 | 票据影像（base64）+ 结构化字段发至 LLM，不含员工姓名/银行账户（硬约束第 3 条） |
+
+### 6.3 用户接入（周晓操作入口）
+
+```
+git clone → npm install → npx tsx src/cli.ts run（4 步向导自动配置 .env）
+```
+
+三个命令：`run`（全量审核）/ `eval`（自建评测）/ `status`（查看统计）。审核结果在 ERP 复核界面查看，CLI 只负责"跑结果 + 写回 ERP"。
+
+---
+
+## 7. 规则判定优先级
 
 基于 D1 制度梳理和全量数据扫描，判定逻辑的优先级如下：
 
@@ -219,9 +269,9 @@ bank/*.csv (GBK 编码)
 
 ---
 
-## 6. 关键设计决策
+## 8. 关键设计决策
 
-### 6.1 为什么用规则引擎 + LLM 组合而非纯 LLM
+### 8.1 为什么用规则引擎 + LLM 组合而非纯 LLM
 
 | 方案 | 优点 | 缺点 |
 |------|------|------|
@@ -231,7 +281,7 @@ bank/*.csv (GBK 编码)
 
 **结论**：LLM 只做票面字段提取（图片→JSON），不做判定（JSON→违规代码）。判定的责任在规则引擎，确保自建评测可复现。
 
-### 6.2 为什么 TypeScript CLI 而非 Python / Web UI
+### 8.2 为什么 TypeScript CLI 而非 Python / Web UI
 
 | 方案 | 优点 | 缺点 |
 |------|------|------|
@@ -241,7 +291,7 @@ bank/*.csv (GBK 编码)
 
 **结论**：TypeScript 提供编译期类型安全保障，34 个测试用例全部通过。审核结果在 ERP 复核界面查看（周晓已有的工作界面），CLI 只负责"跑结果 + 写回 ERP"。不需要周晓学习新界面。
 
-### 6.3 LlmProvider 抽象层
+### 8.3 LlmProvider 抽象层
 
 不绑定单一模型厂商是最初就定下的原则。实现为 `LlmProvider` 接口 + 两个实现：
 
@@ -253,7 +303,7 @@ LlmProvider (interface)
 
 工厂函数 `createProvider(config)` 根据 `LLM_PROVIDER` 环境变量选择实现。OCR 模块（`ocr.ts`）只依赖 `LlmProvider` 接口，不感知具体厂商。`pipeline.ts` 在启动时通过 Config 决定用哪个 provider，并写入 `submission.json` 的 `aiModels` 字段和数据出域声明。
 
-### 6.4 票面优先的实现方式
+### 8.4 票面优先的实现方式
 
 硬约束第 6 条要求"判定一律以票面为准"。实现为规则引擎内的 resolve 机制：
 
@@ -262,7 +312,7 @@ LlmProvider (interface)
 
 规则引擎保持纯函数（输入→输出），票面优先逻辑通过 resolve 函数集中管理，测试时可以独立验证。
 
-### 6.5 陷阱单处理的位置
+### 8.5 陷阱单处理的位置
 
 `SPECIAL_APPROVE` 检查在两个层级生效：
 - **规则层级**：各超标规则内部检查 → 触发前先看有没有事前特批
@@ -270,7 +320,7 @@ LlmProvider (interface)
 
 两层防护确保"单据本身看不出全部信息"的场景不被漏掉。事后补办的特批保留违规标记但降为 FLAG 而非 REJECT——AI 按规则判断，裁量权留给沈一鸣在人工复核时行使。
 
-### 6.6 M2/M3 证据口径分离
+### 8.6 M2/M3 证据口径分离
 
 | 模块 | 证据来源 | 原因 |
 |------|----------|------|
@@ -281,7 +331,72 @@ LlmProvider (interface)
 
 ---
 
-## 7. 关键决策记录
+## 9. 人工介入点
+
+> 硬约束第 2 条：AI 只出审核意见，最终放行必须由人操作。以下场景需人工确认。
+
+| # | 介入场景 | 触发条件 | AI 行为 | 人工动作 |
+|---|----------|----------|---------|----------|
+| 1 | OCR 置信度存疑 | 综合置信度 0.40-0.84（MEDIUM） | 降级为 FLAG，reasons 注明 | 周晓/沈一鸣人工核对票面 |
+| 2 | 事后补办特批 | SPECIAL_APPROVE 但 actedAt ≥ submittedAt | 保留违规标记，降级为 FLAG（非 REJECT） | 沈一鸣裁量是否受理（第十一条） |
+| 3 | 票面影像不可获取 | attachment.migrated=false | 降级仅规则判定，confidence=LOW | 人工补查影像或线下核实 |
+| 4 | REJECT 单据最终复核 | AI 判定 REJECT 并回写 review | POST /review 200，**不改 claimStatus** | 沈一鸣在 ERP 复核队列做最终放行/退回 |
+| 5 | 全部单据最终决策 | 所有 APPROVE/REJECT/FLAG | 审核意见回写 ERP，claimStatus 保持 PENDING | 沈一鸣逐单确认后人工改状态 |
+
+**设计原则**：AI 不持有单据状态的修改权。无论判定结果如何，`claimStatus` 始终保持 PENDING，由沈一鸣在 ERP 复核界面人工操作最终状态变更。
+
+---
+
+## 10. 主要风险
+
+| # | 风险 | 影响 | 应对措施 | 状态 |
+|---|------|------|----------|------|
+| 1 | OCR 字符级误识别（税号少 X、公司名"衡"→"衢"） | 6 单 violations 不一致中 4 单源于此，多判 | 三级置信度分级（HIGH/MEDIUM/LOW），MEDIUM 降级 FLAG；下一步换更强视觉模型 | 🟡 已知不修 |
+| 2 | 30 单公开样例 ≠ 隐藏 270 单分布 | 过拟合导致正式评分表现差 | 公开样例仅做方向验证不调参；扩充自有测试集覆盖边界 | 🟢 已应对 |
+| 3 | 票面影像质量参差不齐（扫描件/手机翻拍） | OCR 抽取准确率下降 | 多模态 LLM 抽取 + 置信度门控，畸变影像降级 FLAG | 🟢 已应对 |
+| 4 | 陷阱单在单据层面不可见 | 判错直接扣分 | 判定违规前必查 `/v1/approvals`，规则层 + 引擎层双重检查 | 🟢 已应对 |
+| 5 | M4 错配比漏匹更糟 | 把 A 客户的钱记到 B 头上 | 匹配置信度低于阈值时放入 `unidentified[]`，宁可漏匹 | 🟢 已应对 |
+| 6 | 部分历史票据 migrated=false | 无影像可查的单据无法完成票面比对 | 降级仅规则判定，confidence=LOW，reasons 注明 | 🟢 已处理 |
+
+---
+
+## 11. Skill 使用说明
+
+本项目将规则引擎中独立性最高的「发票抬头/税号合规校验」逻辑封装为可独立运行的 Skill。
+
+### Skill 文件
+
+`src/skills/invoice-title-taxno-verifier.mjs`
+
+### 能力
+
+对齐 `src/rules.ts` 的 Rule 5（checkInvoiceTitleMismatch）与 Rule 6（checkInvoiceTaxnoMismatch）：
+
+- **实名制交通票据**（高铁/火车/飞机/动车）：票面为个人姓名，比对待核对出差人姓名，跳过税号比对
+- **公司抬头发票**（住宿/办公/通讯/培训/招待/伙食/长途交通/其他）：抬头比对公司全称，税号比对公司税号
+
+### 调用方式
+
+```bash
+# CLI 调用
+node src/skills/invoice-title-taxno-verifier.mjs \
+  <buyerName> <buyerTaxNo> <expenseType> <description> <companyName> <companyTaxNo> [travelerName]
+
+# 示例（抬头不符）
+node src/skills/invoice-title-taxno-verifier.mjs \
+  "启衡精密制造公司" "91320594MA1TXXXX7Q" "HOTEL" "住宿费" "启衡精密制造有限公司" "91320594MA1TXXXX7Q"
+# → { valid: false, issues: ["INVOICE_TITLE_MISMATCH: ..."] }
+```
+
+也支持作为模块导入：`import { verifyInvoiceTitleAndTaxNo } from "./invoice-title-taxno-verifier.mjs"`，返回 `{ valid, issues, details }`。
+
+### 与主系统的关系
+
+Skill 逻辑与 `rules.ts` 内联规则保持一致（`COMPANY_TITLE_TYPES` 集合同源），可独立验证单张发票合规性，便于财务部对存疑发票单独复核。
+
+---
+
+## 12. 关键决策记录
 
 | 决策 | 背景 | 结论 | 日期 |
 |------|------|------|------|
