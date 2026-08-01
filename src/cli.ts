@@ -110,6 +110,7 @@ program
   )
   .option("-o, --output <path>", "输出文件路径", "data/outputs/submission.json")
   .option("--skip-m4", "跳过 M4 银行对账")
+  .option("--force", "强制重跑所有报销单（忽略已处理清单，重新消耗 LLM 调用）")
   .option("--env-file <path>", ".env 文件路径", ".env")
   .action(async (opts) => {
     // 1. 确保配置就绪（缺失时弹出向导）
@@ -127,6 +128,10 @@ program
     console.log("  启衡精密 · AI 财务提效 POC");
     console.log("=".repeat(60));
     console.log();
+    if (opts.force) {
+      console.log("  ⚠️  --force 已开启：将忽略已处理清单，重跑全部报销单");
+      console.log();
+    }
 
     // 3. 交互式：询问银行流水路径
     let bankPath: string | undefined;
@@ -143,7 +148,7 @@ program
     // 4. 执行流水线
     let submission;
     try {
-      submission = await runPipeline(config, skipM4, bankPath);
+      submission = await runPipeline(config, skipM4, bankPath, opts.force);
     } catch (e: any) {
       console.error(`\n执行失败：${e.message ?? e}`);
       console.error(e.stack);

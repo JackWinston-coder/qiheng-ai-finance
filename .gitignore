@@ -22,6 +22,8 @@ data/processed/*
 !data/processed/.gitkeep
 data/outputs/*
 !data/outputs/.gitkeep
+# 已处理报销单清单（运行时状态，每台机器独立）
+data/processed-claims.json
 *.csv
 *.xlsx
 *.xls

@@ -216,9 +216,17 @@ export function submissionToDict(submission: Submission): Record<string, any> {
       confidence: r.confidence,
     };
     // 附带 OCR 抽取结果作为判定证据（仅输出非空的条目）
-    const ocrEntries = Object.entries(r.ocrExtractions ?? {}).filter(
-      ([, ocr]) => ocr != null,
-    );
+    // 注意：过滤掉 rawResponse（LLM 原始响应 JSON，几 KB/条，不写入 submission.json 节省磁盘和内存）
+    const ocrEntries = Object.entries(r.ocrExtractions ?? {})
+      .filter(([, ocr]) => ocr != null)
+      .map(([lineNo, ocr]) => {
+        if (ocr && typeof ocr === "object" && "rawResponse" in ocr) {
+          const { rawResponse, ...rest } = ocr as Record<string, any>;
+          void rawResponse;
+          return [lineNo, rest];
+        }
+        return [lineNo, ocr];
+      });
     if (ocrEntries.length > 0) {
       dict.ocrExtractions = Object.fromEntries(ocrEntries);
     }
@@ -275,6 +283,70 @@ export function submissionToDict(submission: Submission): Record<string, any> {
 
 // ── writeSubmission ────────────────────────────────────────────
 
+/** reviews 超过此阈值时，额外输出分片文件（每片 1000 条） */
+const SHARD_THRESHOLD = 1000;
+const SHARD_SIZE = 1000;
+
+/**
+ * 当 reviews 数量超过阈值时，额外输出分片文件 submission-part-N.json。
+ * 主 submission.json 保持完整不变（赛题校验只读主文件）。
+ * 分片文件供大规模场景下下游流式处理使用。
+ *
+ * 文件命名规则：
+ *   submission.json              ← 主文件（始终完整）
+ *   submission-part-2.json       ← 第 1001~2000 条 reviews
+ *   submission-part-3.json       ← 第 2001~3000 条 reviews
+ */
+function writeShardsIfNeeded(submission: Submission, mainPath: string): void {
+  const reviews = submission.m2?.reviews ?? [];
+  if (reviews.length <= SHARD_THRESHOLD) return;
+
+  const dir = dirname(mainPath);
+  const base = "submission-part";
+  const shardCount = Math.ceil(reviews.length / SHARD_SIZE);
+
+  // 主文件已包含前 SHARD_SIZE 条，分片从 part-2 开始
+  for (let i = 1; i < shardCount; i++) {
+    const start = i * SHARD_SIZE;
+    const end = Math.min(start + SHARD_SIZE, reviews.length);
+    const shardReviews = reviews.slice(start, end);
+
+    const shardData = {
+      shardIndex: i + 1,
+      shardTotal: shardCount,
+      claimRange: [shardReviews[0]?.claimId, shardReviews[shardReviews.length - 1]?.claimId],
+      reviews: shardReviews.map((r) => {
+        // 复用 submissionToDict 的 reviewToDict 逻辑（过滤 rawResponse）
+        const d: Record<string, any> = {
+          claimId: r.claimId,
+          result: r.result,
+          violations: r.violations,
+          reasons: r.reasons,
+          confidence: r.confidence,
+        };
+        const ocrEntries = Object.entries(r.ocrExtractions ?? {})
+          .filter(([, ocr]) => ocr != null)
+          .map(([lineNo, ocr]) => {
+            if (ocr && typeof ocr === "object" && "rawResponse" in ocr) {
+              const { rawResponse, ...rest } = ocr as Record<string, any>;
+              void rawResponse;
+              return [lineNo, rest];
+            }
+            return [lineNo, ocr];
+          });
+        if (ocrEntries.length > 0) {
+          d.ocrExtractions = Object.fromEntries(ocrEntries);
+        }
+        return d;
+      }),
+    };
+
+    const shardPath = resolve(dir, `${base}-${i + 1}.json`);
+    writeFileSync(shardPath, JSON.stringify(shardData, null, 2), "utf-8");
+    console.log(`分片 ${i + 1}/${shardCount} 已写入：${shardPath}（${shardReviews.length} 条）`);
+  }
+}
+
 /**
  * 将 Submission 序列化写入 submission.json 文件。
  *
@@ -324,5 +396,9 @@ export function writeSubmission(
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, JSON.stringify(data, null, 2), "utf-8");
   console.log(`submission.json 已写入：${outPath}`);
+
+  // 大规模场景：reviews > CHUNK_THRESHOLD 时，额外输出分片文件
+  // 主 submission.json 保持完整（赛题兼容），分片文件供下游流式处理
+  writeShardsIfNeeded(submission, outPath);
   return outPath;
 }

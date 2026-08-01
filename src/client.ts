@@ -28,6 +28,16 @@ export async function getPendingClaims() {
   return items;
 }
 
+/**
+ * 流式迭代 PENDING 报销单，避免一次性全量加载到内存。
+ * 用于大规模场景（>1000 单），边拉边处理，内存 O(并发度)。
+ */
+export async function* iteratePendingClaims(): AsyncIterable<any> {
+  for await (const c of getClient().expenseClaims.iterate({ status: "PENDING" })) {
+    yield c;
+  }
+}
+
 export async function getClaimDetail(claimId: string) {
   return getClient().expenseClaims.get(claimId);
 }

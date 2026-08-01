@@ -89,11 +89,14 @@ export function computeEvalMetrics(reviews: Array<{ claimId: string; violations:
  *
  * @param config 全局配置
  * @param skipM4 是否跳过 M4（默认执行，M4 是加分项）
+ * @param bankPath 银行流水路径（可选）
+ * @param force 是否强制重跑所有报销单（忽略已处理清单，默认 false 即跳过已处理）
  */
 export async function runPipeline(
   config: Config,
   skipM4 = false,
   bankPath?: string,
+  force = false,
 ): Promise<Submission> {
   // ── 1. 初始化 ERP 客户端 ──────────────────────────────────
   initClient(config);
@@ -134,7 +137,9 @@ export async function runPipeline(
   console.log("M2: 智能报销审核开始 (300 单)");
   console.log("=".repeat(60));
 
-  const reviews = await runM2(duplicateSet, llmProvider, config.m2Concurrency);
+  const reviews = await runM2(duplicateSet, llmProvider, config.m2Concurrency, {
+    skipProcessed: !force,
+  });
 
   const approve = reviews.filter((r) => r.result === "APPROVE").length;
   const reject = reviews.filter((r) => r.result === "REJECT").length;

@@ -17,10 +17,11 @@ import {
   submitReview,
   hasSpecialApproveBefore,
   hasSpecialApproveAfter,
-  getPendingClaims,
+  iteratePendingClaims,
 } from "./client.ts";
 import { ALL_RULES } from "./rules.ts";
 import { extractInvoiceFields, shouldExtract, computeOcrConfidence } from "./ocr.ts";
+import { loadProcessedSet, saveProcessedSet } from "./processed-claims.ts";
 
 // ── Policy 加载 ────────────────────────────────────────────────
 
@@ -150,7 +151,8 @@ async function _processClaim(
     duplicateSet,
   };
 
-  // ── OCR 置信度预处理：清理不可靠字段 ─────────────────────────────
+  // ── OCR 置信度预处理：清理不可靠字段 + 释放 rawResponse 内存 ──
+  // rawResponse 是 LLM 原始响应 JSON（几 KB/条），规则判定用不到，清理掉降低内存占用
 
   let ocrLowCount = 0;
 
@@ -166,6 +168,9 @@ async function _processClaim(
       ocr.buyerTaxNo = null;
       ocr.totalFen = null;
     }
+
+    // 释放 rawResponse（规则判定已完成，原始响应不再需要）
+    ocr.rawResponse = undefined;
   }
 
   // ── 运行全部 10 条规则 ────────────────────────────────────────
@@ -348,16 +353,39 @@ export async function runSingleClaim(
 
 // ── 主入口：批量审核 ────────────────────────────────────────────
 
+export interface RunM2Options {
+  /** 是否跳过已处理的报销单（默认 false，即不跳过） */
+  skipProcessed?: boolean;
+  /** 已处理清单文件路径（不传用默认 data/processed-claims.json） */
+  processedPath?: string;
+}
+
+/** 每 N 单落盘一次 checkpoint，防止崩溃丢失进度 */
+const CHECKPOINT_INTERVAL = 10;
+
+/** 流式拉取的批次大小（每次从 ERP 拉取这么多个报销单摘要，处理完再拉下一批）
+ * 设为 concurrency * 2 保证 worker 有活干的同时内存可控 */
+const FETCH_BATCH_SIZE = 50;
+
 export async function runM2(
   duplicateSet: Set<string>,
   provider: LlmProvider,
   concurrency = 5,
+  options?: RunM2Options,
 ): Promise<ReviewResult[]> {
   // 1. 一次性加载参考数据
   console.log("[M2] Loading reference data...");
   const travelStandards = await getTravelStandards();
   const cities = await getCities();
   const policy = loadPolicy();
+
+  // 加载已处理清单（仅当需要跳过时）
+  const processedSet = options?.skipProcessed
+    ? loadProcessedSet(options?.processedPath)
+    : new Set<string>();
+  if (options?.skipProcessed) {
+    console.log(`[M2] 已处理清单: ${processedSet.size} 单（将跳过）`);
+  }
 
   // 2. 构建 cityTiers 字典
   const cityTiers: Record<string, string> = {};
@@ -369,32 +397,144 @@ export async function runM2(
     `[M2] Loaded ${travelStandards.length} travel standards, ${cities.length} cities.`,
   );
 
-  // 3. 获取待审报销单
-  console.log("[M2] Fetching pending claims...");
-  const pendingClaims = await getPendingClaims();
-  const total = pendingClaims.length;
-  console.log(`[M2] Found ${total} pending claims.`);
+  // 3. 流式拉取待审报销单（分批，避免一次性全量加载到内存）
+  console.log("[M2] Streaming pending claims (batch size = " + FETCH_BATCH_SIZE + ")...");
 
-  // 4. 并发处理
-
-  let completed = 0;
+  const allValidResults: ReviewResult[] = [];
+  let totalSeen = 0;
+  let skippedProcessed = 0;
   let skippedCount = 0;
+  let newlyProcessed = 0;
+  let batchNo = 0;
 
+  // 收集一批 claim summary → 处理 + 回写 → 拉下一批
+  let batch: any[] = [];
+
+  for await (const claimSummary of iteratePendingClaims()) {
+    totalSeen++;
+    batch.push(claimSummary);
+
+    if (batch.length >= FETCH_BATCH_SIZE) {
+      batchNo++;
+      const { processed, skippedProc, skippedErr, newProc } = await processAndSubmitBatch(
+        batch,
+        batchNo,
+        concurrency,
+        travelStandards,
+        cityTiers,
+        policy,
+        duplicateSet,
+        provider,
+        processedSet,
+        options,
+        totalSeen,
+      );
+      allValidResults.push(...processed);
+      skippedProcessed += skippedProc;
+      skippedCount += skippedErr;
+      newlyProcessed += newProc;
+      batch = [];
+    }
+  }
+
+  // 处理最后一批（不足 FETCH_BATCH_SIZE）
+  if (batch.length > 0) {
+    batchNo++;
+    const { processed, skippedProc, skippedErr, newProc } = await processAndSubmitBatch(
+      batch,
+      batchNo,
+      concurrency,
+      travelStandards,
+      cityTiers,
+      policy,
+      duplicateSet,
+      provider,
+      processedSet,
+      options,
+      totalSeen,
+    );
+    allValidResults.push(...processed);
+    skippedProcessed += skippedProc;
+    skippedCount += skippedErr;
+    newlyProcessed += newProc;
+  }
+
+  console.log(`[M2] 流式拉取完成，共 ${totalSeen} 单，分 ${batchNo} 批处理`);
+
+  // 全部结束后再落盘一次（捕获未到 checkpoint 间隔的尾部单据）
+  if (options?.skipProcessed && newlyProcessed > 0) {
+    saveProcessedSet(processedSet, options?.processedPath);
+    console.log(
+      `[M2] 已处理清单已更新: 新增 ${newlyProcessed} 单, 累计 ${processedSet.size} 单`,
+    );
+  }
+
+  // 4. 汇总输出
+  const approved = allValidResults.filter((r) => r.result === "APPROVE").length;
+  const rejected = allValidResults.filter((r) => r.result === "REJECT").length;
+  const flagged = allValidResults.filter((r) => r.result === "FLAG").length;
+
+  console.log("\n========================================");
+  console.log("         M2 Review Summary");
+  console.log("========================================");
+  console.log(`  Total pending : ${totalSeen}`);
+  console.log(`  Processed     : ${allValidResults.length}`);
+  console.log(`  Skipped       : ${skippedCount}`);
+  if (skippedProcessed > 0) {
+    console.log(`  Skipped (已处理) : ${skippedProcessed}`);
+  }
+  console.log(`  APPROVE       : ${approved}`);
+  console.log(`  REJECT        : ${rejected}`);
+  console.log(`  FLAG          : ${flagged}`);
+  console.log("========================================\n");
+
+  return allValidResults;
+}
+
+/**
+ * 处理一批报销单：并发审核 + 并发回写 ERP + checkpoint 落盘。
+ * 将"处理"和"回写"合并到同一个 runConcurrently，避免两段串行。
+ */
+async function processAndSubmitBatch(
+  batch: any[],
+  batchNo: number,
+  concurrency: number,
+  travelStandards: any[],
+  cityTiers: Record<string, string>,
+  policy: Record<string, any>,
+  duplicateSet: Set<string>,
+  provider: LlmProvider,
+  processedSet: Set<string>,
+  options: RunM2Options | undefined,
+  totalSeen: number,
+): Promise<{
+  processed: ReviewResult[];
+  skippedProc: number;
+  skippedErr: number;
+  newProc: number;
+}> {
+  let skippedProc = 0;
+  let skippedErr = 0;
+  let newProc = 0;
+  const processed: ReviewResult[] = [];
+
+  // 并发处理 + 回写（一个 worker 完成一单的"审核 + 回写"全流程）
   const results = await runConcurrently(
-    pendingClaims,
+    batch,
     concurrency,
-    async (claimSummary, _i) => {
+    async (claimSummary) => {
       const claimId = claimSummary.id as string;
+
+      // 跳过已处理
+      if (options?.skipProcessed && processedSet.has(claimId)) {
+        skippedProc++;
+        return null;
+      }
+
       let reviewResult: ReviewResult | null = null;
-
       try {
-        // a. 获取报销单详情
         const claimDetail = await getClaimDetail(claimId);
-
-        // b. 获取审批记录
         const approvals = await getApprovals(claimId);
-
-        // 调用共享处理管线
         reviewResult = await _processClaim(
           claimDetail,
           approvals,
@@ -409,65 +549,56 @@ export async function runM2(
           `[M2] Failed to process claim ${claimId}:`,
           (err as Error).message ?? err,
         );
-        skippedCount++;
+        skippedErr++;
         return null;
       }
 
-      // 进度日志（原子递增）
-      completed++;
-      const done = completed + skippedCount;
-      const logInterval = total < 20 ? 1 : 10;
-      if (done % logInterval === 0 || done === 1 || done === total) {
-        console.log(`[M2] Progress: ${done}/${total}`);
+      if (!reviewResult) {
+        skippedErr++;
+        return null;
+      }
+
+      // 回写 ERP（并发化，每单独立回写）
+      try {
+        await submitReview(
+          reviewResult.claimId,
+          reviewResult.result,
+          reviewResult.reasons,
+          reviewResult.confidence,
+        );
+
+        // 回写成功 → 追加到已处理清单 + checkpoint 落盘
+        if (options?.skipProcessed) {
+          processedSet.add(reviewResult.claimId);
+          newProc++;
+          if (newProc % CHECKPOINT_INTERVAL === 0) {
+            saveProcessedSet(processedSet, options?.processedPath);
+          }
+        }
+      } catch (err) {
+        console.error(
+          `[M2] Failed to submit review for claim ${reviewResult.claimId}:`,
+          (err as Error).message ?? err,
+        );
+      }
+
+      // 进度日志
+      const done = totalSeen; // 简化：用 totalSeen 作为近似进度
+      if (done % 10 === 0 || done === 1) {
+        console.log(`[M2] Batch ${batchNo} progress: ${done} seen`);
       }
 
       return reviewResult;
     },
     (err) => {
-      skippedCount++;
+      skippedErr++;
       console.error(`[M2] Worker error: ${err.message}`);
     },
   );
 
-  // 5. 过滤无效结果并提交审核
-  const validResults: ReviewResult[] = [];
-  for (let i = 0; i < results.length; i++) {
-    const reviewResult = results[i];
-    if (!reviewResult) continue;
-
-    validResults.push(reviewResult);
-
-    // 回写审核结果至 ERP
-    try {
-      await submitReview(
-        reviewResult.claimId,
-        reviewResult.result,
-        reviewResult.reasons,
-        reviewResult.confidence,
-      );
-    } catch (err) {
-      console.error(
-        `[M2] Failed to submit review for claim ${reviewResult.claimId}:`,
-        (err as Error).message ?? err,
-      );
-    }
+  for (const r of results) {
+    if (r) processed.push(r);
   }
 
-  // 6. 汇总输出
-  const approved = validResults.filter((r) => r.result === "APPROVE").length;
-  const rejected = validResults.filter((r) => r.result === "REJECT").length;
-  const flagged = validResults.filter((r) => r.result === "FLAG").length;
-
-  console.log("\n========================================");
-  console.log("         M2 Review Summary");
-  console.log("========================================");
-  console.log(`  Total pending : ${total}`);
-  console.log(`  Processed     : ${validResults.length}`);
-  console.log(`  Skipped       : ${skippedCount}`);
-  console.log(`  APPROVE       : ${approved}`);
-  console.log(`  REJECT        : ${rejected}`);
-  console.log(`  FLAG          : ${flagged}`);
-  console.log("========================================\n");
-
-  return validResults;
+  return { processed, skippedProc, skippedErr, newProc };
 }

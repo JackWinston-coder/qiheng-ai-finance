@@ -136,12 +136,37 @@ npx tsx src/cli.ts run [options]
 选项：
   -o, --output <path>    输出文件路径（默认 data/outputs/submission.json）
   --skip-m4              跳过 M4 银行对账
+  --force                强制重跑所有报销单（忽略已处理清单，重新消耗 LLM 调用）
   --env-file <path>      .env 文件路径（默认 .env）
 ```
 
 运行时会询问银行流水 CSV 路径：
 - **回车**：使用默认目录 `data/raw/`（若目录下有 CSV 自动扫描，无 CSV 则跳过 M4）
 - **输入路径**：可指定任意目录或单个 CSV 文件（如 `D:/bank/流水.csv`）
+
+##### 已处理清单与重跑
+
+为避免重复处理消耗 LLM 费用（ERP 的 `review` 接口不改变单据状态，重跑会重复拉到同样 300 单），`run` 默认启用已处理清单机制：
+
+- **首次运行**：处理全部 300 单，将已成功回写 ERP 的 claimId 记录到 `data/processed-claims.json`
+- **后续运行**：自动跳过已处理的单据（日志会打印 `Skipped (已处理): N`），只处理新增的 PENDING 单
+- **强制重跑**：加 `--force` 忽略清单，重新处理全部 300 单（清单会被覆盖更新）
+
+```bash
+# 场景 1：首次跑，处理全部
+npx tsx src/cli.ts run
+
+# 场景 2：改了规则后想重新生成 submission.json
+npx tsx src/cli.ts run --force
+
+# 场景 3：只跑增量（新进来的单子）
+npx tsx src/cli.ts run
+```
+
+注意：
+- `data/processed-claims.json` 是每台机器独立的运行时状态文件，已加入 `.gitignore`，不入库
+- 每 10 单落盘一次 checkpoint，崩溃也不会丢全部进度
+- `eval` 命令不受已处理清单影响，可反复评测
 
 #### `eval` — 自建评测
 
