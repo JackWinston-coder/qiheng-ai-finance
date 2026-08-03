@@ -24,7 +24,8 @@ export async function GET(req: Request, { params }: { params: { id: string } }) 
 
   // M2 reviews
   const reviewsRes = await pool.query(
-    `SELECT claim_id, result, violations, reasons, confidence FROM reviews WHERE job_id = $1 ORDER BY created_at`,
+    `SELECT id, claim_id, result, violations, reasons, confidence, writeback_status, final_result, notes, ocr_extractions
+     FROM reviews WHERE job_id = $1 ORDER BY created_at`,
     [jobId],
   );
 

@@ -81,6 +81,38 @@ export async function refreshClaimsSnapshot(apiKey: string, baseUrl: string): Pr
   }
 }
 
+/** 财务确认后回写 ERP 审核意见（带 429 兜底重试） */
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export async function submitReview(
+  apiKey: string,
+  baseUrl: string,
+  claimId: string,
+  result: string,
+  reasons: string[],
+  confidence = 0.5,
+): Promise<void> {
+  const client = getClient(apiKey, baseUrl);
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= 3; attempt++) {
+    try {
+      await client.expenseClaims.review(claimId, {
+        result: result as any,
+        reasons,
+        confidence,
+      });
+      return;
+    } catch (err: any) {
+      lastErr = err;
+      if (err?.status !== 429 || attempt === 3) throw err;
+      const delay = Math.min(2000 * Math.pow(2, attempt), 16000);
+      console.warn(`[ERP] 429 限流，第 ${attempt + 1}/3 次重试，等待 ${delay}ms...`);
+      await sleep(delay);
+    }
+  }
+  throw lastErr;
+}
+
 /** 从报销单对象提取费用类型列表 */
 function extractExpenseTypes(claim: any): string[] {
   const types = new Set<string>();

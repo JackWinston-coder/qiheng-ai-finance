@@ -14,7 +14,6 @@ import {
   getCities,
   getAttachmentContent,
   getAttachmentInfo,
-  submitReview,
   hasSpecialApproveBefore,
   hasSpecialApproveAfter,
   iteratePendingClaims,
@@ -427,7 +426,7 @@ export async function runM2(
   let newlyProcessed = 0;
   let batchNo = 0;
 
-  // 收集一批 claim summary → 处理 + 回写 → 拉下一批
+  // 收集一批 claim summary → 处理 → 拉下一批
   let batch: any[] = [];
 
   for await (const claimSummary of iteratePendingClaims()) {
@@ -436,7 +435,7 @@ export async function runM2(
 
     if (batch.length >= FETCH_BATCH_SIZE) {
       batchNo++;
-      const { processed, skippedProc, skippedErr, newProc } = await processAndSubmitBatch(
+      const { processed, skippedProc, skippedErr, newProc } = await processBatch(
         batch,
         batchNo,
         concurrency,
@@ -463,7 +462,7 @@ export async function runM2(
   // 处理最后一批（不足 FETCH_BATCH_SIZE）
   if (batch.length > 0) {
     batchNo++;
-    const { processed, skippedProc, skippedErr, newProc } = await processAndSubmitBatch(
+    const { processed, skippedProc, skippedErr, newProc } = await processBatch(
       batch,
       batchNo,
       concurrency,
@@ -518,10 +517,10 @@ export async function runM2(
 }
 
 /**
- * 处理一批报销单：并发审核 + 并发回写 ERP + checkpoint 落盘。
- * 将"处理"和"回写"合并到同一个 runConcurrently，避免两段串行。
+ * 处理一批报销单：并发审核 + checkpoint 落盘。
+ * 回写 ERP 改由财务确认后手动触发（见 web 确认 API），M2 仅完成 AI 判定并落库。
  */
-async function processAndSubmitBatch(
+async function processBatch(
   batch: any[],
   batchNo: number,
   concurrency: number,
@@ -548,7 +547,7 @@ async function processAndSubmitBatch(
   let batchDone = 0; // batch 内已完成数（含跳过/失败），用于真实进度
   const processed: ReviewResult[] = [];
 
-  // 并发处理 + 回写（一个 worker 完成一单的"审核 + 回写"全流程）
+  // 并发处理（一个 worker 完成一单的 AI 审核全流程，回写 ERP 由财务确认后触发）
   const results = await runConcurrently(
     batch,
     concurrency,
@@ -600,28 +599,14 @@ async function processAndSubmitBatch(
         return null;
       }
 
-      // 回写 ERP（并发化，每单独立回写）
-      try {
-        await submitReview(
-          reviewResult.claimId,
-          reviewResult.result,
-          reviewResult.reasons,
-          reviewResult.confidence,
-        );
-
-        // 回写成功 → 追加到已处理清单 + checkpoint 落盘
-        if (options?.skipProcessed) {
-          processedSet.add(reviewResult.claimId);
-          newProc++;
-          if (newProc % CHECKPOINT_INTERVAL === 0) {
-            saveProcessedSet(processedSet, options?.processedPath);
-          }
+      // AI 审核成功 → 追加到已处理清单 + checkpoint 落盘
+      // （回写 ERP 改由财务确认后手动触发，M2 不再自动回写）
+      if (options?.skipProcessed) {
+        processedSet.add(reviewResult.claimId);
+        newProc++;
+        if (newProc % CHECKPOINT_INTERVAL === 0) {
+          saveProcessedSet(processedSet, options?.processedPath);
         }
-      } catch (err) {
-        console.error(
-          `[M2] Failed to submit review for claim ${reviewResult.claimId}:`,
-          (err as Error).message ?? err,
-        );
       }
 
       // 进度日志：用 batch 内已完成数，每 10 单或末尾打印一次
@@ -722,19 +707,11 @@ async function runM2ByIds(
     },
   );
 
-  // 3. 回写 ERP + 进度推送（选单审核也回写，但不更新 processedSet）
+  // 3. 进度推送（回写 ERP 改由财务确认后手动触发，选单审核不再自动回写）
   for (const r of processed_results) {
     if (!r) {
       processed++;
       continue;
-    }
-    try {
-      await submitReview(r.claimId, r.result, r.reasons, r.confidence);
-    } catch (err) {
-      console.error(
-        `[M2] 回写失败 ${r.claimId}:`,
-        (err as Error).message ?? err,
-      );
     }
     results.push(r);
     processed++;

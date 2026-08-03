@@ -40,16 +40,23 @@ CREATE TABLE reviews (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   job_id UUID NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
   claim_id TEXT NOT NULL,
-  result TEXT NOT NULL,                  -- APPROVE | REJECT | FLAG
+  result TEXT NOT NULL,                  -- AI 判定结果: APPROVE | REJECT | FLAG
   violations JSONB NOT NULL DEFAULT '[]',
   reasons JSONB NOT NULL DEFAULT '[]',
   confidence NUMERIC,
   ocr_extractions JSONB,
+  -- 财务确认 + 回写 ERP 状态（AI 建议 → 财务确认 → 回写 ERP）
+  writeback_status TEXT NOT NULL DEFAULT 'PENDING', -- PENDING | WRITTEN_BACK | FAILED
+  confirmed_by UUID REFERENCES users(id),
+  confirmed_at TIMESTAMPTZ,
+  final_result TEXT,                     -- 财务确认后的最终结果（可覆盖 AI 判定）
+  notes TEXT,                            -- 财务备注
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_reviews_job_id ON reviews(job_id);
 CREATE INDEX idx_reviews_claim_id ON reviews(claim_id);
 CREATE INDEX idx_reviews_job_result ON reviews(job_id, result);
+CREATE INDEX idx_reviews_writeback ON reviews(job_id, writeback_status);
 
 -- 4. M3 重复发票
 CREATE TABLE duplicate_invoices (
